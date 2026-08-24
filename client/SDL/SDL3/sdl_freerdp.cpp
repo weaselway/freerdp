@@ -248,6 +248,10 @@ static void sdl_term_handler([[maybe_unused]] int signum, [[maybe_unused]] const
 						if (!sdl->drawToWindows(rectangles))
 							throw ErrorMsg{ -1, windowEvent.type, "sdl->drawToWindows" };
 
+						/* The upload above is the last read of the gfxredir
+						 * shared memory, so the server may reuse it now. */
+						sdl->gfxRedirCompletePresent();
+
 						/* geometry updates come with the session updates, not with the
 						 * renderers' frames */
 						if (sdl->hasRenderers() && !sdl->presentRenderers())
