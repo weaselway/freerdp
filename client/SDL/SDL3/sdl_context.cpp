@@ -42,6 +42,10 @@
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/client/monitor.h>
 
+#if defined(_WIN32)
+#include "sdl_win32_touchpad.hpp"
+#endif
+
 static constexpr auto sdl_allow_screensaver = "sdl-allow-screensaver";
 static constexpr auto sdl_connection_dialog = "sdl-connection-dialog";
 static constexpr auto sdl_info = "sdl-info";
@@ -1466,6 +1470,11 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 	{
 		case SDL_EVENT_WINDOW_MOUSE_ENTER:
 			return restoreCursor();
+		case SDL_EVENT_WINDOW_FOCUS_LOST:
+#if defined(_WIN32)
+			sdl::win32::touchpad::cancelGesture();
+#endif
+			break;
 		case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
 			if (!resizeToScale(window))
 				return false;
