@@ -120,6 +120,12 @@ class SdlContext
 
 	void setMetadata();
 
+	/* /sdl-touchpad-gestures: forward 3+ finger touchpad gestures as
+	 * touch contacts (Windows only). Off by default: only a server that
+	 * turns such contacts back into gestures (weaselway's mutter) wants
+	 * them. */
+	[[nodiscard]] bool touchpadGestures() const;
+
 	[[nodiscard]] int start();
 	[[nodiscard]] int join();
 	[[nodiscard]] bool shallAbort(bool ignoreDialogs = false);
@@ -413,4 +419,5 @@ class SdlContext
 	bool _credentialsRead = false;
 	SdlWheelAxis _wheelX;
 	SdlWheelAxis _wheelY;
+	bool _touchpadGestures = false;
 };
