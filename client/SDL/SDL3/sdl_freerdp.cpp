@@ -238,17 +238,20 @@ static void sdl_term_handler([[maybe_unused]] int signum, [[maybe_unused]] const
 					break;
 					case SDL_EVENT_USER_UPDATE:
 					{
-						std::vector<SDL_Rect> rectangles;
-						std::vector<SDL_Rect> cur;
-						do
-						{
-							cur = sdl->pop();
-							rectangles.insert(rectangles.end(), cur.begin(), cur.end());
-						} while (!cur.empty());
+						/* Everything queued since the last update, merged into a
+						 * single upload and a single (vsync-bound) present. The
+						 * producers always queue at least one rect, so an empty
+						 * list means there is nothing to draw -- it must not
+						 * become a full-screen refresh. */
+						const auto rectangles = sdl->popAll();
+						if (rectangles.empty())
+							break;
 
 						if (!sdl->drawToWindows(rectangles))
 							throw ErrorMsg{ -1, windowEvent.type, "sdl->drawToWindows" };
 
+						WLog_Print(sdl->getWLog(), WLOG_DEBUG, "update event drew %" PRIuz " rects",
+						           rectangles.size());
 						/* drawToWindows() acks the gfxredir presents it has
 						 * superseded, between upload and present. */
 
