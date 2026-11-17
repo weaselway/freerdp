@@ -1396,6 +1396,11 @@ void SdlContext::updateNotification()
 	std::ignore = SDL_SetWindowTitle(window, title.c_str());
 }
 
+std::map<SDL_WindowID, SdlWindow>& SdlContext::windows()
+{
+	return _windows;
+}
+
 sdlDispContext& SdlContext::getDisplayChannelContext()
 {
 	return _disp;

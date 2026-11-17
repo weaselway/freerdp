@@ -218,6 +218,7 @@ class SdlContext
 	[[nodiscard]] SdlWindow* getWindowForId(SDL_WindowID id);
 	[[nodiscard]] bool allWindowsHidden() const;
 	[[nodiscard]] SdlWindow* getFirstWindow();
+	[[nodiscard]] std::map<SDL_WindowID, SdlWindow>& windows();
 
 	/** Shows message in the title of the first session window, or restores that title when
 	 * message is empty.  Can be called from any thread, the title changes on the main thread.
