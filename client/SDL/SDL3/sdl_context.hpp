@@ -158,6 +158,10 @@ class SdlContext
 	 * them. */
 	[[nodiscard]] bool touchpadGestures() const;
 
+	/* /sdl-windows:<n>: the desktop is n monitors side by side, each in a
+	 * window of its own. 0 or 1 is the usual single window. */
+	[[nodiscard]] size_t virtualMonitors() const;
+
 	[[nodiscard]] int start();
 	[[nodiscard]] int join();
 	[[nodiscard]] bool shallAbort(bool ignoreDialogs = false);
@@ -461,4 +465,5 @@ class SdlContext
 	SdlWheelAxis _wheelX;
 	SdlWheelAxis _wheelY;
 	bool _touchpadGestures = false;
+	size_t _virtualMonitors = 0;
 };
