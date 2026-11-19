@@ -87,5 +87,6 @@ class sdlInput
 	uint32_t _hotkeyRemoveMonitor = 0;
 	uint32_t _hotkeyStats = 0;
 	uint32_t _hotkeyDamage = 0;
+	uint32_t _hotkeyHelp = 0;
 	FREERDP_REMAP_TABLE* _remapTable = nullptr;
 };
