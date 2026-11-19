@@ -98,7 +98,7 @@ SdlContext::SdlContext(rdpContext* context)
 	                  "the stats and info overlay from the start (its hotkey SDL_Info, default "
 	                  "<modifier>+I, shows and hides it)" });
 	_args.push_back({ sdl_show_damage, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr,
-	                  -1, nullptr, "Tint the regions updated in each frame" });
+	                  -1, nullptr, "Outline the regions updated in each frame" });
 	_args.push_back({ sdl_show_stats, COMMAND_LINE_VALUE_OPTIONAL, "<text scale>", nullptr, nullptr,
 	                  -1, nullptr, "Draw a frame/bandwidth/stage timing overlay" });
 	_args.push_back({ sdl_no_vsync, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1,
