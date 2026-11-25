@@ -476,7 +476,9 @@ BOOL SdlContext::postConnect(freerdp* instance)
 		return FALSE;
 	sdl->setConnected(true);
 	/* also after a reconnect: the overlay's rates and totals are this connection's */
-	return sdl->_overlay.connected();
+	if (!sdl->_overlay.connected())
+		return FALSE;
+	return sdl_push_user_event(SDL_EVENT_USER_CONNECTED);
 }
 
 /* This function is called whether a session ends by failure or success.
