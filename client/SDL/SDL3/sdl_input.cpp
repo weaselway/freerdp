@@ -29,7 +29,9 @@
 
 #include <SDL3/SDL_oldnames.h>
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <map>
 #include <tuple>
 
@@ -575,8 +577,8 @@ std::list<std::string> sdlInput::tokenize(const std::string& data, const std::st
 	std::list<std::string> list;
 	while ((pos = data.find(delimiter, lastpos)) != std::string::npos)
 	{
-		auto token = data.substr(lastpos, pos);
-		lastpos = pos + 1;
+		auto token = data.substr(lastpos, pos - lastpos);
+		lastpos = pos + delimiter.size();
 		list.push_back(std::move(token));
 	}
 	auto token = data.substr(lastpos);
@@ -762,6 +764,30 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 	}
 	return freerdp_input_send_keyboard_event_ex(_sdl->context()->input,
 	                                            ev.type == SDL_EVENT_KEY_DOWN, ev.repeat, scancode);
+}
+
+bool sdlInput::setHotkeyModifiers(const std::string& spec)
+{
+	/* Only the left or right key: the hotkey check needs every bit held, so a
+	 * generic "ctrl" would mean both control keys. */
+	static const std::map<std::string, uint32_t> names = {
+		{ "lctrl", SDL_KMOD_LCTRL },   { "rctrl", SDL_KMOD_RCTRL }, { "lshift", SDL_KMOD_LSHIFT },
+		{ "rshift", SDL_KMOD_RSHIFT }, { "lalt", SDL_KMOD_LALT },   { "ralt", SDL_KMOD_RALT },
+		{ "lwin", SDL_KMOD_LGUI },     { "rwin", SDL_KMOD_RGUI },
+	};
+	uint32_t mask = SDL_KMOD_NONE;
+	for (auto name : tokenize(spec, "+"))
+	{
+		std::transform(name.begin(), name.end(), name.begin(),
+		               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		const auto it = names.find(name);
+		if (it == names.end())
+			return false;
+		mask |= it->second;
+	}
+	_hotkeyModmask = mask;
+	_hotkeysEnabled = true;
+	return true;
 }
 
 std::string sdlInput::hotkeyName(uint32_t scancode) const

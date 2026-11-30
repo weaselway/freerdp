@@ -54,6 +54,7 @@ static constexpr auto sdl_stats_log = "sdl-stats-log";
 static constexpr auto sdl_touchpad_gestures = "sdl-touchpad-gestures";
 static constexpr auto sdl_windows = "sdl-windows";
 static constexpr auto sdl_touchpad_raw = "sdl-touchpad-raw";
+static constexpr auto hotkey_mod = "hotkey-mod";
 
 SdlContext::SdlContext(rdpContext* context)
     : _context(context), _log(WLog_Get(CLIENT_TAG("SDL"))), _cursor(nullptr, sdl_Pointer_FreeCopy),
@@ -119,6 +120,10 @@ SdlContext::SdlContext(rdpContext* context)
 	                  -1, nullptr,
 	                  "Forward every touchpad contact as touch input, for the server to move "
 	                  "its pointer with (Windows)" });
+	_args.push_back({ hotkey_mod, COMMAND_LINE_VALUE_REQUIRED, "<keys>", nullptr, nullptr, -1,
+	                  nullptr,
+	                  "Modifier keys for the viewer hotkeys, joined by '+', from lctrl, rctrl, "
+	                  "lshift, rshift, lalt, ralt, lwin, rwin (default: rctrl+rshift)" });
 
 	/* Push a null element used as abort when iterating the array */
 	_args.push_back({ nullptr, 0, nullptr, nullptr, nullptr, -1, nullptr, nullptr });
@@ -2238,6 +2243,17 @@ int SdlContext::argumentHandler(const COMMAND_LINE_ARGUMENT_A* arg, void* custom
 		else if (strcmp(arg->Name, sdl_touchpad_raw) == 0)
 		{
 			sdl->_touchpadRaw = arg->Value != nullptr;
+		}
+		else if (strcmp(arg->Name, hotkey_mod) == 0)
+		{
+			if (!arg->Value || !sdl->_input.setHotkeyModifiers(arg->Value))
+			{
+				WLog_ERR(CLIENT_TAG("SDL"),
+				         "Invalid /%s value '%s', expected keys like lctrl+lalt from lctrl, "
+				         "rctrl, lshift, rshift, lalt, ralt, lwin, rwin",
+				         hotkey_mod, arg->Value ? arg->Value : "");
+				return -2;
+			}
 		}
 		else if (strcmp(arg->Name, sdl_show_stats) == 0)
 		{
