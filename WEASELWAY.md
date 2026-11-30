@@ -78,6 +78,14 @@ again, or `cmake --build build/freerdp`.
   `GrabMouse` for that. Right Ctrl+Right Shift+T turns it off and on
   (`client/SDL/SDL3/sdl_win32_touchpad.cpp`).
 
+- `/hotkey-mod:<keys>` sets the modifier keys of the SDL3 client's hotkeys,
+  Right Ctrl+Right Shift by default. It takes `lctrl`, `rctrl`, `lshift`,
+  `rshift`, `lalt`, `ralt`, `lwin` and `rwin`, joined by `+`. Upstream reads
+  the modifiers from `SDL_KeyModMask` in `sdl-freerdp.json`, but this build
+  has no JSON library (`WITH_WINPR_JSON=OFF`), so the client ignores that
+  file. The option takes no generic `ctrl`, because the hotkey check needs
+  every listed key held (`client/SDL/SDL3/sdl_input.cpp`).
+
 - The RDPEI client sends touch frames from a thread, at most every 20 ms,
   which Windows' 15.6 ms clock makes about 31 ms. `FlushTouch`, new in
   `RdpeiClientContext`, sends the contacts given so far as one frame right
