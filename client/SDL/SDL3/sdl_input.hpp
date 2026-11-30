@@ -67,6 +67,10 @@ class sdlInput
 	[[nodiscard]] static BOOL keyboard_set_ime_status(rdpContext* context, UINT16 imeId,
 	                                                  UINT32 imeState, UINT32 imeConvMode);
 
+	/* /hotkey-mod: left or right modifier keys joined by '+', like "lctrl+lalt".
+	 * False on an unknown name. */
+	[[nodiscard]] bool setHotkeyModifiers(const std::string& spec);
+
 	[[nodiscard]] bool prefToEnabled();
 	[[nodiscard]] uint32_t prefToMask();
 	[[nodiscard]] static uint32_t prefKeyValue(const std::string& key,
