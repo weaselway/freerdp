@@ -18,6 +18,8 @@
  * weaselway-vail.msi (weaselway-vail.wxs) installs it.
  *
  *   weaselway-vail.exe --ping        ask the service, print the answer
+ *   weaselway-vail.exe --secure-folder DIR
+ *                                    check and lock down the install folder
  *
  * Pipe protocol (\\.\pipe\weaselway-vail, message mode), little endian:
  *   request:  UINT32 op, UINT32 0, UINT64 handle
@@ -32,6 +34,7 @@
 #endif
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <aclapi.h>
 #include <winternl.h>
 #include <objbase.h>
 #include <sddl.h>
@@ -554,6 +557,192 @@ static void WINAPI service_main(DWORD argc, wchar_t** argv)
 	set_state(SERVICE_STOPPED);
 }
 
+/* The files the service keeps in its folder. */
+static const wchar_t* const ownFiles[] = { L"weaselway-vail.exe", L"weaselway-vail.log" };
+
+/* Only SYSTEM and Administrators get to change the service's folder; users
+ * may read it. */
+static const wchar_t folderSddl[] =
+    L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+static bool trusted_sid(PSID sid)
+{
+	if (IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid))
+		return true;
+	PSID installer = NULL;
+	const bool same =
+	    ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+	                           &installer) &&
+	    EqualSid(sid, installer);
+	LocalFree(installer);
+	return same;
+}
+
+/* Whether anyone but SYSTEM, Administrators and TrustedInstaller could
+ * rename, delete or re-permission the folder at path or its entries, and so
+ * put another program where the service's is. Deny entries are ignored, which
+ * errs on the safe side. Deleting a drive's root is not possible, so DELETE
+ * on it does not count. */
+static bool others_can_replace(const wchar_t* path, bool root)
+{
+	PSID owner = NULL;
+	PACL dacl = NULL;
+	PSECURITY_DESCRIPTOR sd = NULL;
+	if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT,
+	                          OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL,
+	                          &dacl, NULL, &sd) != ERROR_SUCCESS)
+		return true;
+	const ACCESS_MASK risky = (root ? 0 : DELETE) | WRITE_DAC | WRITE_OWNER | FILE_DELETE_CHILD |
+	                          GENERIC_ALL | GENERIC_WRITE;
+	bool unsafe = !owner || !trusted_sid(owner) || !dacl;
+	for (DWORD i = 0; !unsafe && i < dacl->AceCount; i++)
+	{
+		ACCESS_ALLOWED_ACE* ace = NULL;
+		if (!GetAce(dacl, i, (void**)&ace))
+			unsafe = true;
+		else if (ace->Header.AceFlags & INHERIT_ONLY_ACE)
+			continue;
+		else if (ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE ||
+		         ace->Header.AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE)
+			unsafe = (ace->Mask & risky) && !trusted_sid((PSID)&ace->SidStart);
+		else if (ace->Header.AceType != ACCESS_DENIED_ACE_TYPE &&
+		         ace->Header.AceType != ACCESS_DENIED_CALLBACK_ACE_TYPE)
+			unsafe = true;
+	}
+	LocalFree(sd);
+	return unsafe;
+}
+
+/* To stderr and the Application event log: the MSI does not capture the
+ * output of its custom actions and only reports error 1722. */
+static void refuse(const wchar_t* fmt, ...)
+{
+	wchar_t msg[2048];
+	va_list ap;
+	va_start(ap, fmt);
+	vswprintf(msg, ARRAYSIZE(msg), fmt, ap);
+	va_end(ap);
+	fwprintf(stderr, L"%ls\n", msg);
+
+	HANDLE source = RegisterEventSourceW(NULL, SERVICE_NAME);
+	const wchar_t* strings[] = { msg };
+	if (source)
+	{
+		ReportEventW(source, EVENTLOG_ERROR_TYPE, 0, 0, NULL, 1, 0, strings, NULL);
+		DeregisterEventSource(source);
+	}
+}
+
+/* --secure-folder DIR. weaselway-vail.msi runs it as SYSTEM before it copies
+ * the files in, from a copy outside DIR. Creates DIR with folderSddl, or takes
+ * it if it holds nothing but ownFiles and gives it folderSddl. Refuses links,
+ * network paths and folders below one that others can change: a LocalSystem
+ * service run from a folder that users can change would let them run anything
+ * as LocalSystem. */
+static int secure_folder(const wchar_t* arg)
+{
+	wchar_t dir[1024];
+	swprintf(dir, ARRAYSIZE(dir), L"%ls", arg);
+	/* The MSI passes the folder with a trailing backslash. */
+	for (size_t n = wcslen(dir); n > 3 && dir[n - 1] == L'\\'; n--)
+		dir[n - 1] = L'\0';
+
+	PSECURITY_DESCRIPTOR sd = NULL;
+	if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(folderSddl, SDDL_REVISION_1, &sd,
+	                                                          NULL))
+		return 1;
+	SECURITY_ATTRIBUTES sa = { sizeof(sa), sd, FALSE };
+	const bool created = CreateDirectoryW(dir, &sa);
+	if (!created && GetLastError() != ERROR_ALREADY_EXISTS)
+	{
+		refuse(L"creating %ls: error %lu", dir, GetLastError());
+		LocalFree(sd);
+		return 1;
+	}
+
+	bool ok = false;
+	wchar_t real[1024];
+	HANDLE h = CreateFileW(dir, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+	                       OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	const DWORD n =
+	    (h != INVALID_HANDLE_VALUE) ? GetFinalPathNameByHandleW(h, real, 1024, VOLUME_NAME_DOS) : 0;
+	if (h != INVALID_HANDLE_VALUE)
+		CloseHandle(h);
+	const DWORD attrs = GetFileAttributesW(dir);
+	if (n == 0 || n >= 1024 || wcsncmp(real, L"\\\\?\\", 4) != 0 ||
+	    !(attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)))
+		refuse(L"%ls is not a folder", dir);
+	else if (wcsncmp(real, L"\\\\?\\UNC\\", 8) == 0)
+		refuse(L"%ls is not on a local drive", dir);
+	/* The service runs from the path given, so a link in it could later
+	 * point elsewhere. */
+	else if (_wcsicmp(real + 4, dir) != 0)
+		refuse(L"%ls leads to %ls; choose that folder instead", dir, real + 4);
+	/* Whoever could change it may hold a handle that still lets them after
+	 * the reset below. */
+	else if (!created && others_can_replace(dir, false))
+		refuse(L"users other than administrators can change %ls; choose a new folder", dir);
+	else
+		ok = true;
+
+	wchar_t pattern[1100];
+	WIN32_FIND_DATAW entry;
+	swprintf(pattern, 1100, L"%ls\\*", dir);
+	HANDLE find = ok ? FindFirstFileW(pattern, &entry) : INVALID_HANDLE_VALUE;
+	for (bool more = (find != INVALID_HANDLE_VALUE); ok && more; more = FindNextFileW(find, &entry))
+	{
+		bool known = !wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..");
+		for (size_t i = 0; i < ARRAYSIZE(ownFiles); i++)
+			known |= !_wcsicmp(entry.cFileName, ownFiles[i]);
+		if (!known)
+		{
+			refuse(L"%ls holds %ls; choose a new or empty folder", dir, entry.cFileName);
+			ok = false;
+		}
+	}
+	if (find != INVALID_HANDLE_VALUE)
+		FindClose(find);
+
+	/* Each folder above, up to the drive's root ("C:\"). */
+	wchar_t up[1024];
+	wcscpy(up, dir);
+	for (wchar_t* cut = wcsrchr(up, L'\\'); ok && cut; cut = wcsrchr(up, L'\\'))
+	{
+		const bool root = (cut - up) <= 2;
+		cut[root ? 1 : 0] = L'\0';
+		if (others_can_replace(up, root))
+		{
+			refuse(L"users other than administrators can change %ls, so they could replace "
+			       L"the service; choose a folder in one only administrators can change, such as "
+			       L"%%ProgramFiles%%",
+			       up);
+			ok = false;
+		}
+		if (root)
+			break;
+	}
+
+	BOOL present = FALSE;
+	BOOL defaulted = FALSE;
+	PACL dacl = NULL;
+	PSID owner = NULL;
+	if (ok && (!GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) ||
+	           !GetSecurityDescriptorOwner(sd, &owner, &defaulted) ||
+	           TreeResetNamedSecurityInfoW(dir, SE_FILE_OBJECT,
+	                                       OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+	                                           PROTECTED_DACL_SECURITY_INFORMATION,
+	                                       owner, NULL, dacl, NULL, FALSE, NULL,
+	                                       ProgressInvokeNever, NULL) != ERROR_SUCCESS))
+	{
+		refuse(L"setting the permissions of %ls failed", dir);
+		ok = false;
+	}
+	if (!ok && created)
+		RemoveDirectoryW(dir);
+	LocalFree(sd);
+	return ok ? 0 : 1;
+}
+
 static int ping(void)
 {
 	struct vail_request req = { VAIL_PING, 0, 0 };
@@ -573,9 +762,11 @@ int wmain(int argc, wchar_t** argv)
 {
 	if (argc > 1 && wcscmp(argv[1], L"--ping") == 0)
 		return ping();
+	if (argc == 3 && wcscmp(argv[1], L"--secure-folder") == 0)
+		return secure_folder(argv[2]);
 	if (argc > 1)
 	{
-		fprintf(stderr, "usage: weaselway-vail.exe [--ping]\n");
+		fprintf(stderr, "usage: weaselway-vail.exe [--ping | --secure-folder DIR]\n");
 		return 2;
 	}
 
