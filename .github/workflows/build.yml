@@ -33,5 +33,6 @@ jobs:
           name: freerdp-build
           path: |
             result/bin/sdl-freerdp.exe
+            result/bin/weaselway-vail.exe
             result/bin/*.dll
           if-no-files-found: error
