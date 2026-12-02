@@ -355,6 +355,8 @@ class SdlWindow
 		Uint64 busyNS = 0;
 	};
 	std::array<UploadStat, 3> _statsUploads{};
+	/* SdlD3D11Presenter::UploadPath of the last upload, -1 before the first. */
+	int _uploadPath = -1;
 	std::vector<std::string> _statsText; /* last formatted result, redrawn every frame */
 	std::vector<SdlTextColor> _statsColors; /* parts of _statsText in a colour */
 

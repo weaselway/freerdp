@@ -1259,13 +1259,13 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 
 	const size_t bpp = 4;
 	const auto copied = rectBytes(clipped);
+	const auto props = SDL_GetSurfaceProperties(surface);
+	auto section = SDL_GetPointerProperty(props, poolSectionProperty, nullptr);
 	if (info)
-		*info = { copied, false };
+		*info = { copied, section ? UploadPath::sectionCpu : UploadPath::cpu };
 
 	if (_impl->zeroCopy)
 	{
-		const auto props = SDL_GetSurfaceProperties(surface);
-		auto section = SDL_GetPointerProperty(props, poolSectionProperty, nullptr);
 		const auto offset = static_cast<Uint64>(SDL_GetNumberProperty(props, poolOffsetProperty, 0));
 		const auto serial = static_cast<Uint64>(SDL_GetNumberProperty(props, poolSerialProperty, 0));
 		const bool aligned = (surface->pitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0) &&
@@ -1283,7 +1283,7 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 		    _impl->copyFromPool(section, serial, offset, surface->pitch, clipped))
 		{
 			if (info)
-				*info = { copied, true };
+				*info = { copied, UploadPath::section };
 			return true;
 		}
 		/* The device may be gone; otherwise copy this frame the old way. */
@@ -1380,7 +1380,8 @@ bool SdlD3D11Presenter::uploadShared(void* handle, Uint64 id, const std::vector<
 	if (!_impl->copyFromShared(entry, clipped))
 		return false;
 	if (info)
-		*info = { rectBytes(clipped), false, true };
+		*info = { rectBytes(clipped),
+			      entry.remote ? UploadPath::vailCrossAdapter : UploadPath::vail };
 	return true;
 }
 

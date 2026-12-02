@@ -496,16 +496,32 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, void* sharedHandle, Uint64
 	const auto now = SDL_GetTicksNS();
 	addStat(STAT_UPLOAD, now - start);
 
+	using Path = SdlD3D11Presenter::UploadPath;
+	const auto path = static_cast<int>(info.path);
+	/* Not the gdi buffer: in a weaselway session it only fills the window
+	 * until the first frame comes through shared memory or VAIL. */
+	if ((info.bytes > 0) && (info.path != Path::cpu) && (path != _uploadPath))
+	{
+		/* The SDL thread tells the user; this may be the render thread. */
+		_uploadPath = path;
+		SDL_Event ev = {};
+		ev.type = SDL_EVENT_USER_UPLOAD_PATH;
+		ev.user.code = path;
+		(void)SDL_PushEvent(&ev);
+	}
+
 	if (showStats())
 	{
 		_statsBlits += rects.empty() ? 1 : rects.size();
 		_statsBytes += info.bytes;
 		if (info.bytes > 0)
 		{
-			auto& path = _statsUploads[info.vail ? 2 : (info.zeroCopy ? 1 : 0)];
-			path.count++;
-			path.bytes += info.bytes;
-			path.busyNS += now - start;
+			auto& stat = _statsUploads[(info.path >= Path::vail) ? 2
+			                           : (info.path == Path::section) ? 1
+			                                                          : 0];
+			stat.count++;
+			stat.bytes += info.bytes;
+			stat.busyNS += now - start;
 		}
 	}
 	_gdiTextureW = w;

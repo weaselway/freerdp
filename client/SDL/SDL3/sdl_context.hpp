@@ -92,6 +92,9 @@ class SdlContext
 	 * SDL_EVENT_USER_HIDE_NOTIFICATION that timer sends. */
 	void notify(const std::string& text, Uint32 hideAfterMs);
 	void hideNotification(Uint32 serial);
+	/* For SDL_EVENT_USER_UPLOAD_PATH: say how frames reach the windows when
+	 * that changes (a SdlD3D11Presenter::UploadPath). */
+	void notifyUploadPath(int path);
 	/* Text shown smaller at the bottom while no notification is; empty for none. */
 	void setHint(const std::string& text);
 	/* Show each window's monitor number in it for a few seconds. */
@@ -337,6 +340,7 @@ class SdlContext
 	bool _grabKeyboard = false;
 	Uint32 _notificationSerial = 0;
 	bool _notifying = false;
+	int _uploadPath = -1; /* last one notifyUploadPath() showed */
 	std::string _hint;
 	/* After setting notifications: redraw if changed, hide them later. */
 	void notified(bool changed, Uint32 hideAfterMs);

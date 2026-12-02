@@ -69,12 +69,21 @@ class SdlD3D11Presenter
 	static constexpr auto poolOffsetProperty = "freerdp.pool.offset";
 	static constexpr auto poolSerialProperty = "freerdp.pool.serial";
 
+	/* Where an upload's pixels came from and who copied them. */
+	enum class UploadPath
+	{
+		cpu,              /* by the CPU, from a surface without a section */
+		sectionCpu,       /* by the CPU, from a shared memory section */
+		section,          /* by the GPU, straight from the section */
+		vail,             /* by the GPU, from the guest's own buffer */
+		vailCrossAdapter, /* the same, through system memory from another adapter */
+	};
+
 	/* What an upload did, for the stats overlay. */
 	struct UploadInfo
 	{
-		Uint64 bytes = 0;     /* copied */
-		bool zeroCopy = false; /* by the GPU, straight from the section */
-		bool vail = false;     /* by the GPU, from the guest's own buffer */
+		Uint64 bytes = 0; /* copied */
+		UploadPath path = UploadPath::cpu;
 	};
 
 	/* hwnd is the window's HWND. nullptr if Direct3D 11 can't be set up.
