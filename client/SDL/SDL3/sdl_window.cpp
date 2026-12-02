@@ -25,6 +25,8 @@
 #include <limits>
 #include <sstream>
 #include <cmath>
+#include <condition_variable>
+#include <thread>
 #include <utility>
 
 #include "sdl_window.hpp"
@@ -45,6 +47,70 @@ class SdlWin32VBlank
 #endif
 
 #include <freerdp/utils/string.h>
+
+/* Runs the newest job posted to it on a thread of its own; a newer job
+ * replaces one not started yet. */
+class SdlOverlayWorker
+{
+  public:
+	SdlOverlayWorker() : _thread([this] { run(); })
+	{
+	}
+
+	~SdlOverlayWorker()
+	{
+		{
+			std::scoped_lock lock(_lock);
+			_stop = true;
+		}
+		_wake.notify_one();
+		_thread.join();
+		SDL_DestroySurface(_done);
+	}
+
+	SdlOverlayWorker(const SdlOverlayWorker&) = delete;
+	SdlOverlayWorker& operator=(const SdlOverlayWorker&) = delete;
+
+	void post(std::function<SDL_Surface*()> job)
+	{
+		{
+			std::scoped_lock lock(_lock);
+			_job = std::move(job);
+		}
+		_wake.notify_one();
+	}
+
+	/* The newest finished surface, or nullptr; the caller owns it. */
+	SDL_Surface* take()
+	{
+		std::scoped_lock lock(_lock);
+		return std::exchange(_done, nullptr);
+	}
+
+  private:
+	void run()
+	{
+		std::unique_lock lock(_lock);
+		for (;;)
+		{
+			_wake.wait(lock, [this] { return _stop || _job; });
+			if (_stop)
+				return;
+			auto job = std::exchange(_job, nullptr);
+			lock.unlock();
+			auto surface = job();
+			lock.lock();
+			SDL_DestroySurface(std::exchange(_done, surface));
+		}
+	}
+
+	std::mutex _lock;
+	std::condition_variable _wake;
+	std::function<SDL_Surface*()> _job;
+	SDL_Surface* _done = nullptr;
+	bool _stop = false;
+	std::thread _thread; /* last: run() uses the others */
+};
 
 SdlWindow::SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect,
                      [[maybe_unused]] Uint32 flags, [[maybe_unused]] bool presenter)
@@ -143,6 +209,7 @@ SdlWindow::SdlWindow(SdlWindow&& other) noexcept
 
 SdlWindow::~SdlWindow()
 {
+	_overlayWorker.reset();
 	/* Before the window it draws to. */
 	_presenter.reset();
 	_vblank.reset();
@@ -985,6 +1052,7 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 		    _presenter->setNotification(_notification.get(), _notificationBottom))
 			_notificationChanged = false;
 	}
+	applyOverlay();
 	_presenter->setDamage(damage);
 	if (!_presenter->draw())
 		return;
@@ -1010,9 +1078,14 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 		}
 		commitFrameStats(frameInterval(now), late);
 		_statsFrames++;
-		/* Shows from the next present on. */
-		if (updateStats())
+		/* New numbers twice a second, the graphs ten times. Shows from the
+		 * first present after the overlay thread is done. */
+		const bool graphs = _statsText.size() > STAT_COUNT;
+		if (updateStats() || (graphs && (now - _overlayPostedNs >= 100000000ull)))
+		{
+			_overlayPostedNs = now;
 			updatePresenterOverlay();
+		}
 	}
 #endif
 }
@@ -1610,16 +1683,46 @@ bool SdlWindow::setNotification([[maybe_unused]] const std::string& text,
 #endif
 }
 
-void SdlWindow::updatePresenterOverlay()
+void SdlWindow::updatePresenterOverlay([[maybe_unused]] bool wait)
+{
+#if defined(_WIN32)
+	auto job = overlayJob();
+	if (!job)
+		return;
+	if (wait)
+	{
+		auto surface = job();
+		(void)_presenter->setOverlay(surface);
+		SDL_DestroySurface(surface);
+		return;
+	}
+	if (!_overlayWorker)
+		_overlayWorker = std::make_unique<SdlOverlayWorker>();
+	_overlayWorker->post(std::move(job));
+#endif
+}
+
+void SdlWindow::applyOverlay()
+{
+#if defined(_WIN32)
+	if (!_overlayWorker)
+		return;
+	auto surface = _overlayWorker->take();
+	if (surface && _statsOn)
+		(void)_presenter->setOverlay(surface);
+	SDL_DestroySurface(surface);
+#endif
+}
+
+std::function<SDL_Surface*()> SdlWindow::overlayJob()
 {
 #if defined(_WIN32)
 	if (_statsText.empty())
-		return;
+		return {};
 
 	/* The presenter has no text drawing of its own, so the overlay is drawn
-	 * into a surface and handed over as a texture. Only when the numbers
-	 * change, i.e. twice a second. The stats scale is relative to its default
-	 * of 2. */
+	 * into a surface and handed over as a texture. The stats scale is
+	 * relative to its default of 2. */
 	const auto fontSize = 6.5f * statsScale();
 	const auto scale = SDL_GetWindowDisplayScale(_window);
 	const auto em = fontSize * scale;
@@ -1646,53 +1749,65 @@ void SdlWindow::updatePresenterOverlay()
 		colors.push_back({ lines.size() - 1, red, red + 3, s_lateColor });
 		colors.push_back({ lines.size() - 1, marked, marked + 6, s_droppedColor });
 	}
-	std::vector<SDL_Rect> rects;
-	const auto render = [&](int minTextW)
+	const auto statsLines = _statsText.size();
+	int winW = 0;
+	(void)SDL_GetWindowSizeInPixels(_window, &winW, nullptr);
+	FrameStats history;
+	history.history = _frameStats.history;
+	history.historyNext = _frameStats.historyNext;
+	history.historyCount = _frameStats.historyCount;
+
+	return [lines = std::move(lines), colors = std::move(colors), history = std::move(history),
+	        fontSize, scale, em, periodMs, withGraphs, statsLines, winW]() -> SDL_Surface*
 	{
-		return std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
-		    renderTextBox(lines, L"Consolas", fontSize, scale, 8.0f, 8.0f, s_cardStyle, colors,
-		                  &rects, minTextW),
-		    SDL_DestroySurface);
+		std::vector<SDL_Rect> rects;
+		const auto render = [&](int minTextW)
+		{
+			return std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
+			    renderTextBox(lines, L"Consolas", fontSize, scale, 8.0f, 8.0f, s_cardStyle, colors,
+			                  &rects, minTextW),
+			    SDL_DestroySurface);
+		};
+		auto surface = render(0);
+		if (!surface)
+			return nullptr;
+		if (withGraphs && (rects.size() == lines.size()))
+		{
+			/* Right of the stage table, the last lines of _statsText, which is
+			 * also the graphs' legend. The card widens to fit all of the history,
+			 * as far as the window allows. */
+			const auto first = statsLines - STAT_COUNT - 1;
+			const auto gap = static_cast<int>(std::lround(em / 2.0f));
+			const auto barW = std::max(1, static_cast<int>(std::lround(em / 6.0f)));
+			int tableRight = 0;
+			int textRight = 0;
+			for (size_t x = 0; x < rects.size(); x++)
+			{
+				textRight = std::max(textRight, rects[x].x + rects[x].w);
+				if ((x >= first) && (x < statsLines))
+					tableRight = std::max(tableRight, rects[x].x + rects[x].w);
+			}
+			const auto left = rects.front().x;
+			const auto wantRight =
+			    std::min(tableRight + 2 * gap + static_cast<int>(history.history.size()) * barW,
+			             winW - left);
+			if (wantRight > textRight)
+			{
+				surface = render(wantRight - left);
+				if (!surface)
+					return nullptr;
+				textRight = wantRight;
+			}
+			const auto& top = rects[first];
+			const SDL_Rect graphs = { tableRight + 2 * gap, top.y, textRight - tableRight - 2 * gap,
+				                      top.h * static_cast<int>(STAT_COUNT + 1) };
+			if (graphs.w > 0)
+				drawStatsGraphs(surface.get(), graphs, history, barW, gap, periodMs);
+		}
+		return surface.release();
 	};
-	auto surface = render(0);
-	if (!surface)
-		return;
-	if (withGraphs && (rects.size() == lines.size()))
-	{
-		/* Right of the stage table, the last lines of _statsText, which is
-		 * also the graphs' legend. The card widens to fit all of the history,
-		 * as far as the window allows. */
-		const auto first = _statsText.size() - STAT_COUNT - 1;
-		const auto gap = static_cast<int>(std::lround(em / 2.0f));
-		const auto barW = std::max(1, static_cast<int>(std::lround(em / 6.0f)));
-		int tableRight = 0;
-		int textRight = 0;
-		for (size_t x = 0; x < rects.size(); x++)
-		{
-			textRight = std::max(textRight, rects[x].x + rects[x].w);
-			if ((x >= first) && (x < _statsText.size()))
-				tableRight = std::max(tableRight, rects[x].x + rects[x].w);
-		}
-		int winW = 0;
-		(void)SDL_GetWindowSizeInPixels(_window, &winW, nullptr);
-		const auto left = rects.front().x;
-		const auto wantRight =
-		    std::min(tableRight + 2 * gap + static_cast<int>(_frameStats.history.size()) * barW,
-		             winW - left);
-		if (wantRight > textRight)
-		{
-			surface = render(wantRight - left);
-			if (!surface)
-				return;
-			textRight = wantRight;
-		}
-		const auto& top = rects[first];
-		const SDL_Rect graphs = { tableRight + 2 * gap, top.y, textRight - tableRight - 2 * gap,
-			                      top.h * static_cast<int>(STAT_COUNT + 1) };
-		if (graphs.w > 0)
-			drawStatsGraphs(surface.get(), graphs, _frameStats, barW, gap, periodMs);
-	}
-	(void)_presenter->setOverlay(surface.get());
+#else
+	return {};
 #endif
 }
 
@@ -1719,8 +1834,10 @@ void SdlWindow::syncStatsToggle()
 	if (on)
 		_statsText.emplace_back("stats: waiting for frames");
 #if defined(_WIN32)
+	if (_overlayWorker)
+		SDL_DestroySurface(_overlayWorker->take());
 	if (_presenter && on)
-		updatePresenterOverlay();
+		updatePresenterOverlay(true);
 	else if (_presenter)
 		(void)_presenter->setOverlay(nullptr);
 #endif
