@@ -130,6 +130,13 @@ if(WIN32)
   list(APPEND LIBS hid d3d11 d3d12 dxgi)
 endif()
 
+# The VAIL broker service, a program of its own; see WEASELWAY.md.
+if(MINGW)
+  add_executable(weaselway-vail weaselway-vail.c)
+  target_link_options(weaselway-vail PRIVATE -municode)
+  target_link_libraries(weaselway-vail ole32 advapi32 ntdll)
+endif()
+
 add_win_console_manifest(SRCS)
 
 list(
