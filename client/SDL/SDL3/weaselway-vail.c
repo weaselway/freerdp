@@ -18,6 +18,8 @@
  * weaselway-vail.msi (weaselway-vail.wxs) installs it.
  *
  *   weaselway-vail.exe --ping        ask the service, print the answer
+ *   weaselway-vail.exe --run         serve without the service manager, until
+ *                                    Ctrl+C; as SYSTEM, with the service stopped
  *   weaselway-vail.exe --secure-folder DIR
  *                                    check and lock down the install folder
  *
@@ -518,6 +520,12 @@ static DWORD WINAPI control(DWORD code, DWORD type, void* data, void* context)
 	return NO_ERROR;
 }
 
+static BOOL WINAPI console_stop(DWORD type)
+{
+	SetEvent(stopEvent);
+	return TRUE;
+}
+
 static void open_log(void)
 {
 	wchar_t path[MAX_PATH];
@@ -764,14 +772,24 @@ int wmain(int argc, wchar_t** argv)
 		return ping();
 	if (argc == 3 && wcscmp(argv[1], L"--secure-folder") == 0)
 		return secure_folder(argv[2]);
-	if (argc > 1)
+	const bool run = argc == 2 && wcscmp(argv[1], L"--run") == 0;
+	if (argc > 1 && !run)
 	{
-		fprintf(stderr, "usage: weaselway-vail.exe [--ping | --secure-folder DIR]\n");
+		fprintf(stderr, "usage: weaselway-vail.exe [--ping | --run | --secure-folder DIR]\n");
 		return 2;
 	}
 
 	InitializeCriticalSection(&lock);
 	stopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (run)
+	{
+		/* Logs to the console; needs SYSTEM like the service. */
+		SetConsoleCtrlHandler(console_stop, TRUE);
+		log_line("started");
+		serve();
+		log_line("stopped");
+		return 0;
+	}
 	SERVICE_TABLE_ENTRYW table[] = { { (wchar_t*)SERVICE_NAME, service_main }, { NULL, NULL } };
 	if (!StartServiceCtrlDispatcherW(table))
 	{
