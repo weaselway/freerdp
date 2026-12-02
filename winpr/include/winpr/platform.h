@@ -703,14 +703,22 @@ WINPR_PRAGMA_DIAG_POP
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
+/* On MinGW, GCC checks printf formats against the old msvcrt, which has no
+ * %zu. The UCRT's printf is C99, so check against that. */
+#if defined(__MINGW32__) && defined(_UCRT) && !defined(__clang__)
+#define WINPR_PRINTF_ARCHETYPE gnu_printf
+#else
+#define WINPR_PRINTF_ARCHETYPE printf
+#endif
 #if defined(__cplusplus) && (__cplusplus >= 201703L)
-#define WINPR_ATTR_FORMAT_ARG(pos, args) [[gnu::format(printf, pos, args)]]
+#define WINPR_ATTR_FORMAT_ARG(pos, args) [[gnu::format(WINPR_PRINTF_ARCHETYPE, pos, args)]]
 #define WINPR_FORMAT_ARG /**/
 #elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
-#define WINPR_ATTR_FORMAT_ARG(pos, args) [[gnu::format(printf, pos, args)]]
+#define WINPR_ATTR_FORMAT_ARG(pos, args) [[gnu::format(WINPR_PRINTF_ARCHETYPE, pos, args)]]
 #define WINPR_FORMAT_ARG /**/
 #else
-#define WINPR_ATTR_FORMAT_ARG(pos, args) __attribute__((__format__(__printf__, pos, args)))
+#define WINPR_ATTR_FORMAT_ARG(pos, args) \
+	__attribute__((__format__(WINPR_PRINTF_ARCHETYPE, pos, args)))
 #define WINPR_FORMAT_ARG /**/
 #endif
 #elif defined(_MSC_VER)
