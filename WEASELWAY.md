@@ -123,23 +123,12 @@ GPU memory. weaselwayd then reads nothing back.
 The package builds an installer, `weaselway-vail.msi`, which each release
 also has as `weaselway-vail-vX.Y.Z.msi`. It installs the
 exe to `%ProgramFiles%\Weaselway` and installs and starts the service
-`WeaselwayVail`, which starts with Windows. Installing a newer MSI
+`WeaselwayVail`, which starts with Windows. The folder is fixed: a
+LocalSystem service must not run from a folder that users can change, and
+only administrators can change Program Files. Installing a newer MSI
 replaces the older one. "Installed apps" in Settings removes it. For a
 silent install, run `msiexec /i weaselway-vail-vX.Y.Z.msi /qn` from an
 elevated prompt.
-
-To install into another folder, add `INSTALLFOLDER="D:\Weaselway"` to the
-`msiexec` command line. Newer MSIs install into the folder of the last
-install; to move the service, remove it and install it again. Before the
-MSI copies the files, it runs `weaselway-vail.exe --secure-folder` as
-SYSTEM, from a copy in the MSI. That command creates the folder, or takes
-one that holds only the service's files, and lets only SYSTEM and
-Administrators change it. It refuses links, network paths, folders that
-hold other files and folders that users other than administrators can
-change, or whose parent folders they can change: a LocalSystem service in
-such a folder would let them run any program as LocalSystem. On refusal the MSI fails with error 1722 and rolls
-back, and the reason is in the Application event log under the source
-`WeaselwayVail`.
 
 The package builds the MSI with wixl from msitools, from
 `client/SDL/SDL3/weaselway-vail.wxs`. Its version comes from the commit's
