@@ -28,14 +28,11 @@ jobs:
         with:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-      - name: Build weaselway-vail.msi
-        run: nix shell --inputs-from . nixpkgs#msitools -c ./build-vail-msi.sh 0.0.0 result/bin weaselway-vail.msi
-
       - uses: actions/upload-artifact@v7
         with:
           name: freerdp-build
           path: |
             result/bin/sdl-freerdp.exe
             result/bin/*.dll
-            weaselway-vail.msi
+            result/bin/weaselway-vail.msi
           if-no-files-found: error
