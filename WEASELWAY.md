@@ -179,9 +179,18 @@ The frames go over the `wwdisplay` channel (see
    unacked present like an unacked gfxredir frame, so a slow client slows
    the compositor down.
 
-There is no shared fence. dxgdrm waits for the compositor's rendering to
-finish before it reports a commit, so a buffer is complete when weaselwayd
-presents it.
+The compositor can render on another GPU than the one that drives the
+display, such as a laptop's NVIDIA GPU. `OpenSharedHandle` on the
+presenter's device then fails with `E_INVALIDARG`, and the presenter tries a
+Direct3D 12 device on each other adapter. On the adapter that opens the
+buffer, a copy queue copies the changed rectangle into a buffer in a heap
+shared across adapters, which lives in system memory. The presenter's queue
+waits on a fence shared across adapters and copies from that buffer into its
+texture.
+
+There is no fence between the guest and the client. dxgdrm waits for the
+compositor's rendering to finish before it reports a commit, so a buffer is
+complete when weaselwayd presents it.
 
 When the client cannot claim or open a buffer, it acks with a status other
 than 0. weaselwayd then sends gfxredir frames for the rest of the
