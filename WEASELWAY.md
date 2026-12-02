@@ -127,13 +127,20 @@ client:
 weaselway-vail.exe --install
 ```
 
-This copies the exe to `%ProgramFiles%\Weaselway`, because a LocalSystem
-service must not run from a directory that users can write to. It then
-installs the service `WeaselwayVail`, which starts with Windows, and starts
-it. `--uninstall` stops and removes it. `--ping` asks the running service
-whether it is registered with the WSL VM; it works only from an interactive
-logon, not over SSH. The service writes its log to
-`%ProgramFiles%\Weaselway\weaselway-vail.log`. The client uses the service
+This copies the exe to `%ProgramFiles%\Weaselway`, installs the service
+`WeaselwayVail`, which starts with Windows, and starts it.
+`--install FOLDER` puts it into FOLDER instead. A LocalSystem service must
+not run from a folder that users can change, so `--install` gives the
+folder permissions that let only SYSTEM and Administrators change it. It
+refuses a folder that holds other files, and a folder below one that
+anyone else could rename or delete, such as one in a user's profile.
+
+Running `--install` again with a newer exe stops the service, replaces the
+exe and starts it again; with another FOLDER, it also deletes the old copy.
+`--uninstall` stops and removes the service and deletes its folder. `--ping`
+asks the running service whether it is registered with the WSL VM; it works
+only from an interactive logon, not over SSH. The service writes its log to
+`weaselway-vail.log` next to its exe. The client uses the service
 when it finds it, and `-sdl-vail` turns that off.
 
 The service exists because of how dxgkrnl (the Windows GPU kernel driver that
