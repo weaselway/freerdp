@@ -12,13 +12,15 @@ nix develop -c ./build-freerdp.sh
 The same build as a package, which is what CI and the weaselway image use:
 
 ```sh
-nix build .#sdl-freerdp      # result/bin/sdl-freerdp.exe, SDL3.dll, SDL3_ttf.dll
+nix build .#sdl-freerdp      # result/bin/sdl-freerdp.exe, weaselway-vail.exe, SDL3.dll, SDL3_ttf.dll
 ```
 
 Output, all in `build/`:
 
 - `sdl-freerdp.exe`: statically linked; imports only Windows system DLLs
   (UCRT `api-ms-win-crt-*`) plus SDL
+- `weaselway-vail.exe`: the optional service for
+  [zero copy over VAIL](#zero-copy-over-vail)
 - `SDL3.dll`, `SDL3_ttf.dll`: copy these next to the exe
 
 The cmake configuration lives in [build-freerdp.sh](build-freerdp.sh) and is
@@ -109,6 +111,88 @@ again, or `cmake --build build/freerdp`.
   ```
 
   That needs a trusted nix user; otherwise add both to `nix.conf`.
+
+## Zero copy over VAIL
+
+By default weaselwayd reads every frame back from the GPU into gfxredir's
+shared memory, and the client copies it onto the GPU again. With the
+`weaselway-vail.exe` service running, the client gets the compositor's GPU
+buffers instead and copies the changed part of each frame from GPU memory to
+GPU memory. weaselwayd then reads nothing back.
+
+Install the service from an elevated prompt, in the directory that holds the
+client:
+
+```bat
+weaselway-vail.exe --install
+```
+
+This copies the exe to `%ProgramFiles%\Weaselway`, because a LocalSystem
+service must not run from a directory that users can write to. It then
+installs the service `WeaselwayVail`, which starts with Windows, and starts
+it. `--uninstall` stops and removes it. `--ping` asks the running service
+whether it is registered with the WSL VM; it works only from an interactive
+logon, not over SSH. The service writes its log to
+`%ProgramFiles%\Weaselway\weaselway-vail.log`. The client uses the service
+when it finds it, and `-sdl-vail` turns that off.
+
+The service exists because of how dxgkrnl (the Windows GPU kernel driver that
+WSL's `/dev/dxg` talks to) shares GPU objects with the host. The guest asks
+for a share with `LX_DXSHAREOBJECTWITHHOST`, and dxgkrnl puts an NT handle to
+the object into the VM's VAIL process. A process becomes that process with
+`D3DKMTRegisterVailProcess()`, and that call only lets
+`NT VIRTUAL MACHINE\Virtual Machines` through, which no user and no
+administrator holds. WSL never changes that. So the service, running as
+LocalSystem, finds the WSL VM through HCS (the Host Compute Service, the
+hcsdiag/`computecore.dll` API that lists running VMs), borrows the token of
+the VM's worker process `vmwp.exe` for that one call, and reverts.
+
+The client stays a normal user process and talks to the service on the pipe
+`\\.\pipe\weaselway-vail`:
+
+- `PING` registers with the running WSL VM if that has not happened. The
+  client sends it when the `wwdisplay` channel opens, and announces VAIL to
+  the server only if the service is registered. After `wsl --shutdown` the
+  next client registers the service with the new VM.
+- `CLAIM` moves a handle from the service into the client's process with
+  `DuplicateHandle`. The service hands out only objects of the types
+  `DxgkSharedResource` and `DxgkSharedSyncObject`, never its own handles.
+  When no client is connected, it closes the shared objects nobody claimed.
+
+The pipe accepts interactive users and refuses network logons. Every
+interactive user of the machine can claim the handles the service holds, so
+this assumes that one person uses the machine.
+
+The frames go over the `wwdisplay` channel (see
+`include/freerdp/channels/wwdisplay.h` for the PDUs):
+
+1. The client sends `VAIL_CAPS` when the service answered.
+2. For each scanout buffer, weaselwayd shares the buffer once and sends
+   `VAIL_BUFFER` with the handle value. The client claims the handle, and
+   the presenter opens it with `ID3D12Device::OpenSharedHandle` the first time
+   it draws from it.
+3. For each frame, weaselwayd sends `VAIL_PRESENT` with the buffer and the
+   changed rectangle. Its id comes from gfxredir's sequence, so the client
+   can tell which of a VAIL and a gfxredir present is newer.
+4. The presenter copies the rectangle into its own texture on the GPU and
+   sends `VAIL_ACK` when the copy has finished. weaselwayd counts an
+   unacked present like an unacked gfxredir frame, so a slow client slows
+   the compositor down.
+
+There is no shared fence. dxgdrm waits for the compositor's rendering to
+finish before it reports a commit, so a buffer is complete when weaselwayd
+presents it.
+
+When the client cannot claim or open a buffer, it acks with a status other
+than 0. weaselwayd then sends gfxredir frames for the rest of the
+connection. Without the service, with `-sdl-vail`, or without the Direct3D
+11 presenter's zero-copy path (`-sdl-zero-copy`), the client never sends
+`VAIL_CAPS`, and everything goes through gfxredir as before.
+
+On the Intel HD 630 of the test machine, about every second
+`OpenSharedHandle` on a valid VAIL handle fails with `E_NOINTERFACE`, and the
+next call succeeds. The presenter therefore tries up to 16 times before it
+gives up.
 
 ## CI
 
