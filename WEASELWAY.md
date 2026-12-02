@@ -12,7 +12,7 @@ nix develop -c ./build-freerdp.sh
 The same build as a package, which is what CI and the weaselway image use:
 
 ```sh
-nix build .#sdl-freerdp      # result/bin/sdl-freerdp.exe, weaselway-vail.exe, SDL3.dll, SDL3_ttf.dll
+nix build .#sdl-freerdp      # result/bin/sdl-freerdp.exe, weaselway-vail.exe, weaselway-vail.msi, SDL3.dll, SDL3_ttf.dll
 ```
 
 Output, all in `build/`:
@@ -120,7 +120,8 @@ shared memory, and the client copies it onto the GPU again. With the
 buffers instead and copies the changed part of each frame from GPU memory to
 GPU memory. weaselwayd then reads nothing back.
 
-Each release has an installer, `weaselway-vail-vX.Y.Z.msi`. It installs the
+The package builds an installer, `weaselway-vail.msi`, which each release
+also has as `weaselway-vail-vX.Y.Z.msi`. It installs the
 exe to `%ProgramFiles%\Weaselway` and installs and starts the service
 `WeaselwayVail`, which starts with Windows. The folder is fixed: a
 LocalSystem service must not run from a folder that users can change, and
@@ -129,13 +130,10 @@ replaces the older one. "Installed apps" in Settings removes it. For a
 silent install, run `msiexec /i weaselway-vail-vX.Y.Z.msi /qn` from an
 elevated prompt.
 
-`build-vail-msi.sh` builds the MSI with wixl from msitools, from
-`client/SDL/SDL3/weaselway-vail.wxs`:
-
-```sh
-nix build .#sdl-freerdp
-nix shell --inputs-from . nixpkgs#msitools -c ./build-vail-msi.sh 0.0.1 result/bin weaselway-vail.msi
-```
+The package builds the MSI with wixl from msitools, from
+`client/SDL/SDL3/weaselway-vail.wxs`. Its version comes from the commit's
+date (year, month, minute of the month, such as 26.12.2636), so a later
+build upgrades an earlier one; `build-freerdp.sh` does not build it.
 
 `weaselway-vail.exe --ping` asks the running service whether it is
 registered with the WSL VM; it works only from an interactive logon, not
@@ -217,7 +215,7 @@ gives up.
 `weaselway-vail.msi` as an artifact.
 [release.yml](.github/workflows/release.yml) does the same for a tag and
 attaches `freerdp-<tag>.zip`, for running the client without the weaselway
-image, and `weaselway-vail-<tag>.msi` to a release. Both use weaselway.cachix.org and push what
+image, and the MSI on its own as `weaselway-vail-<tag>.msi` to a release. Both use weaselway.cachix.org and push what
 they build to it (token in the `CACHIX_AUTH_TOKEN` secret), so the toolchain
 is not compiled on every run and the weaselway image build finds the client
 there. Pull requests from forks get no secrets and only read the cache.

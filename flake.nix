@@ -62,6 +62,18 @@
             url = "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-${pin "OPENSSL_VERSION"}-any.pkg.tar.zst";
             sha256 = pin "OPENSSL_SHA256";
           };
+
+          # weaselway-vail.msi's version, from the commit's date, so that a
+          # later build upgrades an earlier one: YY.MM.minute-of-the-month
+          # (an MSI version allows 255.255.65535). A tree without a date gets
+          # 0.0.0, which anything else upgrades.
+          msiVersion =
+            let
+              date = self.lastModifiedDate or "";
+              num = start: pkgs.lib.toIntBase10 (builtins.substring start 2 date);
+              minuteOfMonth = ((num 6 - 1) * 24 + num 8) * 60 + num 10;
+            in
+            if date == "" then "0.0.0" else "${toString (num 2)}.${toString (num 4)}.${toString minuteOfMonth}";
         in
         rec {
           sdl-freerdp = pkgsCross.stdenv.mkDerivation {
@@ -75,6 +87,11 @@
               pkgs.ninja
               pkgs.pkg-config
               pkgs.zstd
+              # wixl, for weaselway-vail.msi. shortcut: without its tests,
+              # whose msibuild cases fail with libgsf 1.14.60 (so no binary
+              # cache has it); wixl's MSIs install fine. Drop the override
+              # once nixpkgs' msitools passes again.
+              (pkgs.msitools.overrideAttrs { doCheck = false; })
             ];
 
             # build-freerdp.sh runs cmake itself.
@@ -101,6 +118,10 @@
               # Executable, or WSL interop will not run it from the store.
               install -Dm755 -t $out/bin build/sdl-freerdp.exe build/weaselway-vail.exe
               install -Dm644 -t $out/bin build/SDL3.dll build/SDL3_ttf.dll
+              # The MSI installs an empty log, see weaselway-vail.wxs.
+              : > build/weaselway-vail.log
+              wixl -a x64 --ext ui -D Version=${msiVersion} -D Bin=build \
+                -o $out/bin/weaselway-vail.msi client/SDL/SDL3/weaselway-vail.wxs
               runHook postInstall
             '';
           };

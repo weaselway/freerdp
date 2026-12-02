@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   weaselway-vail.msi: installs the VAIL broker service (weaselway-vail.c) into
-  %ProgramFiles%\Weaselway. Built with wixl by build-vail-msi.sh, which passes
+  %ProgramFiles%\Weaselway. Built with wixl by flake.nix, which passes
   Version and Bin (a folder with weaselway-vail.exe and an empty
   weaselway-vail.log).
 -->
