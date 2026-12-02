@@ -120,28 +120,28 @@ shared memory, and the client copies it onto the GPU again. With the
 buffers instead and copies the changed part of each frame from GPU memory to
 GPU memory. weaselwayd then reads nothing back.
 
-Install the service from an elevated prompt, in the directory that holds the
-client:
+Each release has an installer, `weaselway-vail-vX.Y.Z.msi`. It installs the
+exe to `%ProgramFiles%\Weaselway` and installs and starts the service
+`WeaselwayVail`, which starts with Windows. The folder is fixed: a
+LocalSystem service must not run from a folder that users can change, and
+only administrators can change Program Files. Installing a newer MSI
+replaces the older one. "Installed apps" in Settings removes it. For a
+silent install, run `msiexec /i weaselway-vail-vX.Y.Z.msi /qn` from an
+elevated prompt.
 
-```bat
-weaselway-vail.exe --install
+`build-vail-msi.sh` builds the MSI with wixl from msitools, from
+`client/SDL/SDL3/weaselway-vail.wxs`:
+
+```sh
+nix build .#sdl-freerdp
+nix shell --inputs-from . nixpkgs#msitools -c ./build-vail-msi.sh 0.0.1 result/bin weaselway-vail.msi
 ```
 
-This copies the exe to `%ProgramFiles%\Weaselway`, installs the service
-`WeaselwayVail`, which starts with Windows, and starts it.
-`--install FOLDER` puts it into FOLDER instead. A LocalSystem service must
-not run from a folder that users can change, so `--install` gives the
-folder permissions that let only SYSTEM and Administrators change it. It
-refuses a folder that holds other files, and a folder below one that
-anyone else could rename or delete, such as one in a user's profile.
-
-Running `--install` again with a newer exe stops the service, replaces the
-exe and starts it again; with another FOLDER, it also deletes the old copy.
-`--uninstall` stops and removes the service and deletes its folder. `--ping`
-asks the running service whether it is registered with the WSL VM; it works
-only from an interactive logon, not over SSH. The service writes its log to
-`weaselway-vail.log` next to its exe. The client uses the service
-when it finds it, and `-sdl-vail` turns that off.
+`weaselway-vail.exe --ping` asks the running service whether it is
+registered with the WSL VM; it works only from an interactive logon, not
+over SSH. The service writes its log to `weaselway-vail.log` next to its
+exe. The client uses the service when it finds it, and `-sdl-vail` turns
+that off.
 
 The service exists because of how dxgkrnl (the Windows GPU kernel driver that
 WSL's `/dev/dxg` talks to) shares GPU objects with the host. The guest asks
@@ -213,10 +213,11 @@ gives up.
 ## CI
 
 [build.yml](.github/workflows/build.yml) builds the package on pushes to
-`main` and on pull requests and uploads the exe and DLLs as an artifact.
+`main` and on pull requests and uploads the client, its DLLs and
+`weaselway-vail.msi` as an artifact.
 [release.yml](.github/workflows/release.yml) does the same for a tag and
-attaches `freerdp-<tag>.zip` to a release, for running the client without
-the weaselway image. Both use weaselway.cachix.org and push what
+attaches `freerdp-<tag>.zip`, for running the client without the weaselway
+image, and `weaselway-vail-<tag>.msi` to a release. Both use weaselway.cachix.org and push what
 they build to it (token in the `CACHIX_AUTH_TOKEN` secret), so the toolchain
 is not compiled on every run and the weaselway image build finds the client
 there. Pull requests from forks get no secrets and only read the cache.
