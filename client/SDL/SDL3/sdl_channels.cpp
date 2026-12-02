@@ -203,6 +203,7 @@ void sdl_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEve
 		auto ww = reinterpret_cast<WwDisplayClientContext*>(e->pInterface);
 		WINPR_ASSERT(ww);
 		sdl->getDisplayChannelContext().initRefreshRate(ww);
+		sdl->vailOpen(ww);
 #if defined(_WIN32)
 		ww->Inhibit = [](WwDisplayClientContext*, UINT32 flags)
 		{ sdl_win32_power_inhibit(flags); };
@@ -257,7 +258,10 @@ void sdl_OnChannelDisconnectedEventHandler(void* context, const ChannelDisconnec
 		redir->custom = nullptr;
 	}
 	else if (strcmp(e->name, WWDISPLAY_DVC_CHANNEL_NAME) == 0)
+	{
 		sdl->getDisplayChannelContext().uninitRefreshRate();
+		sdl->vailClose();
+	}
 	else
 		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
 }
