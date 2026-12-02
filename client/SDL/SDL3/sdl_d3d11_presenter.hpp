@@ -60,6 +60,7 @@ class SdlD3D11Presenter
 	{
 		Uint64 bytes = 0;     /* copied */
 		bool zeroCopy = false; /* by the GPU, straight from the section */
+		bool vail = false;     /* by the GPU, from the guest's own buffer */
 	};
 
 	/* hwnd is the window's HWND. nullptr if Direct3D 11 can't be set up.
@@ -82,6 +83,15 @@ class SdlD3D11Presenter
 	 * copyPending(). */
 	[[nodiscard]] bool upload(SDL_Surface* surface, const std::vector<SDL_Rect>& rects,
 	                          UploadInfo* info = nullptr);
+
+	/* Copy rects (empty = everything) out of a GPU buffer of the WSL guest's,
+	 * a Direct3D 12 resource behind the NT handle, which stays the caller's.
+	 * The resource is opened once per id and kept until dropShared(). Like a
+	 * zero copy, the copy may still be reading it when this returns. Needs
+	 * zero copy on and the buffer on the same adapter. */
+	[[nodiscard]] bool uploadShared(void* handle, Uint64 id, const std::vector<SDL_Rect>& rects,
+	                                UploadInfo* info = nullptr);
+	void dropShared(Uint64 id);
 
 	/* A Win32 HANDLE, signalled when the swap chain takes another frame. Every
 	 * present() has to be preceded by one successful wait on it. */
