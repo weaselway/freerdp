@@ -699,10 +699,23 @@ static bool prepare_folder(wchar_t* dir, size_t size)
 	return ok;
 }
 
+/* Until its process is gone: it reports stopped before it exits, and its exe
+ * stays locked until then. */
 static void stop_service(SC_HANDLE svc)
 {
+	SERVICE_STATUS_PROCESS info = { 0 };
+	DWORD needed = 0;
+	HANDLE process = NULL;
+	if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, (BYTE*)&info, sizeof(info), &needed) &&
+	    info.dwProcessId != 0)
+		process = OpenProcess(SYNCHRONIZE, FALSE, info.dwProcessId);
 	SERVICE_STATUS st;
 	ControlService(svc, SERVICE_CONTROL_STOP, &st);
+	if (process)
+	{
+		WaitForSingleObject(process, 5000);
+		CloseHandle(process);
+	}
 	for (int i = 0; i < 50 && QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_STOPPED;
 	     i++)
 		Sleep(100);
