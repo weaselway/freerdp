@@ -122,6 +122,10 @@
               : > build/weaselway-vail.log
               wixl -a x64 --ext ui -D Version=${msiVersion} -D Bin=build \
                 -o $out/bin/weaselway-vail.msi client/SDL/SDL3/weaselway-vail.wxs
+              # 3074: an exe from the Binary table (2), deferred (0x400), not
+              # impersonated (0x800); see SecureFolder in the wxs.
+              msibuild $out/bin/weaselway-vail.msi \
+                -q "UPDATE CustomAction SET Type = 3074 WHERE Action = 'SecureFolder'"
               runHook postInstall
             '';
           };
