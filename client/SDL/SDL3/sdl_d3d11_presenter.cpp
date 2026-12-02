@@ -23,6 +23,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <map>
 
 #define COBJMACROS
 #include <windows.h>
@@ -163,6 +164,58 @@ namespace
 				return DXGI_FORMAT_UNKNOWN;
 		}
 	}
+
+	/* The desktop texture's format for a guest buffer of this one: the same,
+	 * or the typed format of a typeless one, which it copies into as is. */
+	DXGI_FORMAT sharedFormat(DXGI_FORMAT format)
+	{
+		switch (format)
+		{
+			case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+			case DXGI_FORMAT_B8G8R8A8_UNORM:
+				return DXGI_FORMAT_B8G8R8A8_UNORM;
+			case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+			case DXGI_FORMAT_B8G8R8X8_UNORM:
+				return DXGI_FORMAT_B8G8R8X8_UNORM;
+			case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+			case DXGI_FORMAT_R8G8B8A8_UNORM:
+				return DXGI_FORMAT_R8G8B8A8_UNORM;
+			case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+			case DXGI_FORMAT_R10G10B10A2_UNORM:
+				return DXGI_FORMAT_R10G10B10A2_UNORM;
+			default:
+				return DXGI_FORMAT_UNKNOWN;
+		}
+	}
+
+	/* The rects inside a w x h desktop; all of it for none, or when the
+	 * texture is new and has no contents yet. */
+	std::vector<SDL_Rect> clipRects(const std::vector<SDL_Rect>& rects, int w, int h,
+	                                bool recreated)
+	{
+		const SDL_Rect full{ 0, 0, w, h };
+		std::vector<SDL_Rect> clipped;
+		if (rects.empty() || recreated)
+			clipped.push_back(full);
+		else
+		{
+			for (const auto& rect : rects)
+			{
+				SDL_Rect r{};
+				if (SDL_GetRectIntersection(&rect, &full, &r))
+					clipped.push_back(r);
+			}
+		}
+		return clipped;
+	}
+
+	Uint64 rectBytes(const std::vector<SDL_Rect>& rects)
+	{
+		Uint64 bytes = 0;
+		for (const auto& r : rects)
+			bytes += static_cast<Uint64>(r.w) * static_cast<Uint64>(r.h) * 4;
+		return bytes;
+	}
 } // namespace
 
 struct SdlD3D11Presenter::Impl
@@ -256,6 +309,8 @@ struct SdlD3D11Presenter::Impl
 	void* poolSection = nullptr;
 	Uint64 poolSerial = 0;
 	bool warnedLayout = false;
+	/* The guest's buffers, opened by uploadShared(), by id. */
+	std::map<Uint64, ComPtr<ID3D12Resource>> shared;
 
 	~Impl()
 	{
@@ -276,6 +331,10 @@ struct SdlD3D11Presenter::Impl
 	void disableZeroCopy(HRESULT hr, const char* what);
 	bool copyFromPool(void* section, Uint64 serial, Uint64 offset, int pitch,
 	                  const std::vector<SDL_Rect>& rects);
+	bool copyFromShared(ID3D12Resource* source, const std::vector<SDL_Rect>& rects);
+	/* Around the CopyTextureRegion calls into frame12 on list. */
+	bool beginCopy();
+	bool endCopy();
 };
 
 bool SdlD3D11Presenter::Impl::initZeroCopy(IDXGIAdapter* adapter)
@@ -349,6 +408,7 @@ void SdlD3D11Presenter::Impl::releaseZeroCopy()
 	poolHeap.reset();
 	poolSection = nullptr;
 	poolSerial = 0;
+	shared.clear();
 	frame12.reset();
 	if (fenceEvent)
 		CloseHandle(fenceEvent);
@@ -411,19 +471,8 @@ bool SdlD3D11Presenter::Impl::copyFromPool(void* section, Uint64 serial, Uint64 
 		poolSerial = serial;
 	}
 
-	/* Only waits if the GPU is three copies behind. */
-	const auto slot = slotNext;
-	slotNext = (slotNext + 1) % allocatorCount;
-	if (fence->GetCompletedValue() < slotValue[slot])
-		(void)fence->SetEventOnCompletion(slotValue[slot], nullptr);
-	auto hr = allocators[slot]->Reset();
-	if (SUCCEEDED(hr))
-		hr = list->Reset(allocators[slot].get(), nullptr);
-	if (FAILED(hr))
-	{
-		disableZeroCopy(hr, "command list Reset");
+	if (!beginCopy())
 		return false;
-	}
 
 	D3D12_TEXTURE_COPY_LOCATION src = {};
 	src.pResource = poolBuffer.get();
@@ -440,7 +489,52 @@ bool SdlD3D11Presenter::Impl::copyFromPool(void* section, Uint64 serial, Uint64 
 			                 static_cast<UINT>(r.x + r.w), static_cast<UINT>(r.y + r.h), 1 };
 		list->CopyTextureRegion(&dst, box.left, box.top, 0, &src, &box);
 	}
+	return endCopy();
+}
 
+/* The source is in COMMON, the state a shared resource is in between command
+ * lists; the copy promotes it to COPY_SOURCE, and it decays back after. */
+bool SdlD3D11Presenter::Impl::copyFromShared(ID3D12Resource* source,
+                                             const std::vector<SDL_Rect>& rects)
+{
+	if (!beginCopy())
+		return false;
+
+	D3D12_TEXTURE_COPY_LOCATION src = {};
+	src.pResource = source;
+	src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	D3D12_TEXTURE_COPY_LOCATION dst = {};
+	dst.pResource = frame12.get();
+	dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	for (const auto& r : rects)
+	{
+		const D3D12_BOX box{ static_cast<UINT>(r.x),       static_cast<UINT>(r.y),       0,
+			                 static_cast<UINT>(r.x + r.w), static_cast<UINT>(r.y + r.h), 1 };
+		list->CopyTextureRegion(&dst, box.left, box.top, 0, &src, &box);
+	}
+	return endCopy();
+}
+
+bool SdlD3D11Presenter::Impl::beginCopy()
+{
+	/* Only waits if the GPU is three copies behind. */
+	const auto slot = slotNext;
+	slotNext = (slotNext + 1) % allocatorCount;
+	if (fence->GetCompletedValue() < slotValue[slot])
+		(void)fence->SetEventOnCompletion(slotValue[slot], nullptr);
+	auto hr = allocators[slot]->Reset();
+	if (SUCCEEDED(hr))
+		hr = list->Reset(allocators[slot].get(), nullptr);
+	if (FAILED(hr))
+	{
+		disableZeroCopy(hr, "command list Reset");
+		return false;
+	}
+	return true;
+}
+
+bool SdlD3D11Presenter::Impl::endCopy()
+{
 	/* Back to COMMON for Direct3D 11; the copy promoted it to COPY_DEST. */
 	D3D12_RESOURCE_BARRIER barrier = {};
 	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -448,7 +542,7 @@ bool SdlD3D11Presenter::Impl::copyFromPool(void* section, Uint64 serial, Uint64 
 	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
 	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
 	list->ResourceBarrier(1, &barrier);
-	hr = list->Close();
+	auto hr = list->Close();
 	if (FAILED(hr))
 	{
 		disableZeroCopy(hr, "command list Close");
@@ -465,7 +559,7 @@ bool SdlD3D11Presenter::Impl::copyFromPool(void* section, Uint64 serial, Uint64 
 	queue->Signal(fence.get(), ++fenceValue);
 	context4->Wait(fence11.get(), fenceValue);
 
-	slotValue[slot] = fenceValue;
+	slotValue[(slotNext + allocatorCount - 1) % allocatorCount] = fenceValue;
 	copyValue = fenceValue;
 
 	/* The caller must not ack the buffer to the server before this fires:
@@ -853,27 +947,12 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 		return false;
 	}
 
-	/* A new texture has no contents, so partial damage is not enough. */
-	const SDL_Rect full{ 0, 0, surface->w, surface->h };
-	std::vector<SDL_Rect> clipped;
-	if (rects.empty() || recreated)
-		clipped.push_back(full);
-	else
-	{
-		for (const auto& rect : rects)
-		{
-			SDL_Rect r{};
-			if (SDL_GetRectIntersection(&rect, &full, &r))
-				clipped.push_back(r);
-		}
-	}
+	const auto clipped = clipRects(rects, surface->w, surface->h, recreated);
 	if (clipped.empty())
 		return true;
 
 	const size_t bpp = 4;
-	Uint64 copied = 0;
-	for (const auto& r : clipped)
-		copied += static_cast<Uint64>(r.w) * static_cast<Uint64>(r.h) * bpp;
+	const auto copied = rectBytes(clipped);
 	if (info)
 		*info = { copied, false };
 
@@ -951,6 +1030,77 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 	/* Start the copies now: the caller is about to wait for the swap chain. */
 	context->Flush();
 	return true;
+}
+
+bool SdlD3D11Presenter::uploadShared(void* handle, Uint64 id, const std::vector<SDL_Rect>& rects,
+                                     UploadInfo* info)
+{
+	if (_impl->lost && !_impl->recover())
+		return true;
+	if (!_impl->zeroCopy)
+		return false;
+
+	auto& resource = _impl->shared[id];
+	if (!resource)
+	{
+		/* On an Intel HD 630, about every second open of a valid VAIL
+		 * handle fails with E_NOINTERFACE and the next one succeeds. */
+		HRESULT hr = E_NOINTERFACE;
+		int attempts = 0;
+		while ((hr == E_NOINTERFACE) && (attempts < 16))
+		{
+			hr = _impl->d12->OpenSharedHandle(static_cast<HANDLE>(handle),
+			                                  IID_PPV_ARGS(resource.put()));
+			attempts++;
+		}
+		if (failed(hr, "OpenSharedHandle (guest buffer)"))
+		{
+			_impl->shared.erase(id);
+			return false;
+		}
+		if (attempts > 1)
+			SDL_LogInfo(SDL_LOG_CATEGORY_RENDER,
+			            "d3d11 presenter: guest buffer %llu opened after %d tries",
+			            static_cast<unsigned long long>(id), attempts);
+	}
+
+	const auto desc = resource->GetDesc();
+	const auto format = sharedFormat(desc.Format);
+	if ((format == DXGI_FORMAT_UNKNOWN) || (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D))
+	{
+		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "d3d11 presenter: guest buffer of format %d",
+		             static_cast<int>(desc.Format));
+		return false;
+	}
+
+	const auto w = static_cast<int>(desc.Width);
+	const auto h = static_cast<int>(desc.Height);
+	bool recreated = false;
+	if (!_impl->ensureFrame(w, h, format, recreated))
+	{
+		_impl->checkLost();
+		return false;
+	}
+	/* Sharing the new desktop texture with Direct3D 12 can fail. */
+	if (!_impl->zeroCopy)
+		return false;
+
+	const auto clipped = clipRects(rects, w, h, recreated);
+	if (clipped.empty())
+		return true;
+	if (!_impl->copyFromShared(resource.get(), clipped))
+		return false;
+	if (info)
+		*info = { rectBytes(clipped), false, true };
+	return true;
+}
+
+void SdlD3D11Presenter::dropShared(Uint64 id)
+{
+	/* The copies may still read it. */
+	if (_impl->shared.count(id) != 0)
+		_impl->waitCopies();
+	_impl->shared.erase(id);
 }
 
 void* SdlD3D11Presenter::waitHandle() const
