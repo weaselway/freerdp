@@ -137,13 +137,16 @@ build upgrades an earlier one; `build-freerdp.sh` does not build it.
 
 `weaselway-vail.exe --ping` asks the running service whether it is
 registered with the WSL VM; it works only from an interactive logon, not
-over SSH. `weaselway-vail.exe --run` does the service's work without
-the service manager, logging to the console until Ctrl+C. It must run as
-SYSTEM, for example with `psexec -s` or a scheduled task with
-`/ru SYSTEM`, because administrators cannot open the token of the VM's
-worker process. Stop the service first. The service writes its log to `weaselway-vail.log` next to its
+over SSH. The service writes its log to `weaselway-vail.log` next to its
 exe. The client uses the service when it finds it, and `-sdl-vail` turns
 that off.
+
+`weaselway-vail.exe --run` does the service's work without the service
+manager, logging to the console until Ctrl+C. It must run as SYSTEM, for
+example with `psexec -s` or a scheduled task with `/ru SYSTEM`, because
+administrators cannot open the token of the VM's worker process. Stop the
+service first. Run it only from a folder that only administrators can
+change: whoever can replace the exe runs code as SYSTEM.
 
 The service exists because of how dxgkrnl (the Windows GPU kernel driver that
 WSL's `/dev/dxg` talks to) shares GPU objects with the host. The guest asks
