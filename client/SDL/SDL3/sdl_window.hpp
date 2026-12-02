@@ -99,6 +99,12 @@ class SdlWindow
 	/* True while a zero copy still reads the gfxredir buffer it was given:
 	 * no acks until then. copyHandle() is a Win32 HANDLE set when it is done. */
 	[[nodiscard]] bool copyPending() const;
+	/* With the presenter only: draw a GPU buffer of the WSL guest's, w x h,
+	 * which the presenter opens from the NT handle once per id (see
+	 * SdlD3D11Presenter::uploadShared()). dropShared() lets the id go. */
+	[[nodiscard]] bool drawShared(void* handle, Uint64 id, int w, int h, SDL_Point offset,
+	                              const SDL_FPoint& scale, const std::vector<SDL_Rect>& rects);
+	void dropShared(Uint64 id);
 	[[nodiscard]] void* copyHandle() const;
 	[[nodiscard]] bool presentPending() const;
 	[[nodiscard]] bool hasPresentSlot() const;
@@ -327,8 +333,10 @@ class SdlWindow
 	void syncStatsToggle();
 	bool _statsOn = false;
 
-	[[nodiscard]] bool presenterUpload(SDL_Surface* surface, SDL_Point offset,
-	                                   const SDL_FPoint& scale, const std::vector<SDL_Rect>& rects);
+	/* From the surface, or without one from the guest's GPU buffer. */
+	[[nodiscard]] bool presenterUpload(SDL_Surface* surface, void* sharedHandle, Uint64 sharedId,
+	                                   int w, int h, SDL_Point offset, const SDL_FPoint& scale,
+	                                   const std::vector<SDL_Rect>& rects);
 	void presenterPresent(const std::vector<SDL_Rect>& damage);
 	void recordPresentTiming();
 
@@ -351,7 +359,7 @@ class SdlWindow
 		Uint64 bytes = 0;
 		Uint64 busyNS = 0;
 	};
-	std::array<UploadStat, 2> _statsUploads{};
+	std::array<UploadStat, 3> _statsUploads{};
 	std::vector<std::string> _statsText; /* last formatted result, redrawn every frame */
 	std::vector<SdlTextColor> _statsColors; /* parts of _statsText in a colour */
 

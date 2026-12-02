@@ -45,6 +45,7 @@
 #if defined(_WIN32)
 #include "sdl_win32_touchpad.hpp"
 #include "sdl_d3d11_presenter.hpp"
+#include "sdl_win32_vail.hpp"
 #endif
 
 static constexpr auto sdl_allow_screensaver = "sdl-allow-screensaver";
@@ -57,6 +58,7 @@ static constexpr auto sdl_render_driver = "sdl-render-driver";
 static constexpr auto stop_after_seconds = "stop-after-seconds";
 static constexpr auto sdl_presenter = "sdl-presenter";
 static constexpr auto sdl_zero_copy = "sdl-zero-copy";
+static constexpr auto sdl_vail = "sdl-vail";
 static constexpr auto sdl_stats_log = "sdl-stats-log";
 static constexpr auto sdl_touchpad_gestures = "sdl-touchpad-gestures";
 static constexpr auto sdl_windows = "sdl-windows";
@@ -120,6 +122,10 @@ SdlContext::SdlContext(rdpContext* context)
 	                  nullptr,
 	                  "Presenter copies gfxredir frames on the GPU with Direct3D 12 (Windows), "
 	                  "-sdl-zero-copy to copy them with the CPU" });
+	_args.push_back({ sdl_vail, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1,
+	                  nullptr,
+	                  "Presenter takes the compositor's GPU buffers through weaselway-vail.exe "
+	                  "where it runs (Windows), -sdl-vail for gfxredir" });
 	_args.push_back({ sdl_touchpad_gestures, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse,
 	                  nullptr, -1, nullptr,
 	                  "Forward 3+ finger touchpad gestures as touch input (Windows)" });
@@ -1200,9 +1206,39 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 	 * window has a buffer of its own, drawn at its origin. */
 	GfxRedirTarget* target = nullptr;
 	SDL_Surface* surface = _primary.get();
+	/* Or a VAIL buffer. */
+	const VailBuffer* vail = nullptr;
+	UINT64 vailId = 0;
+	for (auto it = _vailRetired.begin(); it != _vailRetired.end();)
+	{
+		if (it->first != window.monitorIndex())
+		{
+			++it;
+			continue;
+		}
+		window.dropShared(it->second);
+		it = _vailRetired.erase(it);
+	}
 	if (auto t = _gfxRedirTargets.find(window.monitorIndex()); t != _gfxRedirTargets.end())
 	{
-		if (auto b = _gfxRedirBuffers.find(t->second.bufferId); b != _gfxRedirBuffers.end())
+		if (t->second.vail)
+		{
+			auto v = _vailBuffers.find(t->second.vailBufferId);
+			if ((v != _vailBuffers.end()) && v->second.handle)
+			{
+				target = &t->second;
+				vail = &v->second;
+				vailId = t->second.vailBufferId;
+			}
+			else
+			{
+				/* Nothing to draw until the next present. */
+				vailDropTarget(t->second, (v == _vailBuffers.end()) ? 0 : 1);
+				t->second.arrivalsNS.clear();
+				return true;
+			}
+		}
+		else if (auto b = _gfxRedirBuffers.find(t->second.bufferId); b != _gfxRedirBuffers.end())
 		{
 			target = &t->second;
 			surface = b->second.surface.get();
@@ -1251,7 +1287,8 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 		{
 			WLog_Print(getWLog(), WLOG_DEBUG,
 			           "gfxredir: draw window %" PRIu32 " full %dx%d (present %" PRIu64 ")",
-			           window.id(), surface->w, surface->h, presentId);
+			           window.id(), vail ? vail->width : surface->w,
+			           vail ? vail->height : surface->h, presentId);
 		}
 		else
 		{
@@ -1280,8 +1317,21 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 
 		_localScale = { static_cast<float>(size.w) / static_cast<float>(gdi->width),
 			            static_cast<float>(size.h) / static_cast<float>(gdi->height) };
-		if (!window.drawScaledRects(surface, _localScale, fromSharedMemory ? sharedRects : rects))
+		if (vail)
+		{
+			if (!window.drawShared(vail->handle, vailId, vail->width, vail->height, { 0, 0 },
+			                       _localScale, sharedRects))
+				vailDropTarget(*target, 1);
+		}
+		else if (!window.drawScaledRects(surface, _localScale,
+		                                 fromSharedMemory ? sharedRects : rects))
 			return false;
+	}
+	else if (vail)
+	{
+		if (!window.drawShared(vail->handle, vailId, vail->width, vail->height, { 0, 0 },
+		                       { 1.0f, 1.0f }, sharedRects))
+			vailDropTarget(*target, 1);
 	}
 	else
 	{
@@ -2266,6 +2316,10 @@ int SdlContext::argumentHandler(const COMMAND_LINE_ARGUMENT_A* arg, void* custom
 		{
 			SdlWindow::setZeroCopy(arg->Value != nullptr);
 		}
+		else if (strcmp(arg->Name, sdl_vail) == 0)
+		{
+			sdl->_vailWanted = (arg->Value != nullptr);
+		}
 		else if (strcmp(arg->Name, sdl_no_vsync) == 0)
 		{
 			SdlWindow::setVSync(arg->Value == nullptr);
@@ -2671,6 +2725,7 @@ bool SdlContext::gfxRedirQueuePresent(GfxRedirClientContext* redir,
 	 * an ack, but their pixels are superseded by this frame. */
 	auto& target = _gfxRedirTargets[present->windowId];
 	target.bufferId = present->bufferId;
+	target.vail = false;
 	target.dirty.push_back(rect);
 
 	_gfxRedir = redir;
@@ -2710,26 +2765,27 @@ bool SdlContext::gfxRedirQueuePresent(GfxRedirClientContext* redir,
 void SdlContext::gfxRedirCompletePresent()
 {
 	GfxRedirClientContext* redir = nullptr;
+	WwDisplayClientContext* ww = nullptr;
 	std::vector<GfxRedirPending> pending;
 	UINT64 drawnAt = 0;
 
 	{
 		std::unique_lock lock(_critical);
-		if (!_gfxRedir)
-			return;
-
 		redir = _gfxRedir;
+		ww = _vail;
 		drawnAt = _gfxRedirDrawnAt;
+		pending.swap(_vailNacks);
 
 		/* Only presents older than the one last drawn: those are superseded.
 		 * The drawn one stays (see the header), and anything queued after the
-		 * upload hasn't been looked at yet. Present ids only grow. */
+		 * upload hasn't been looked at yet. Present ids only grow. VAIL's
+		 * drawn one goes too: the presenter has it. */
 		for (auto& [windowId, target] : _gfxRedirTargets)
 		{
 			const auto drawn = target.drawnPresentId;
-			auto keep = std::stable_partition(target.pending.begin(), target.pending.end(),
-			                                  [drawn](const GfxRedirPending& p)
-			                                  { return p.presentId < drawn; });
+			auto keep = std::stable_partition(
+			    target.pending.begin(), target.pending.end(), [drawn](const GfxRedirPending& p)
+			    { return (p.presentId < drawn) || (p.vail && (p.presentId == drawn)); });
 			pending.insert(pending.end(), target.pending.begin(), keep);
 			target.pending.erase(target.pending.begin(), keep);
 		}
@@ -2742,6 +2798,17 @@ void SdlContext::gfxRedirCompletePresent()
 	const auto now = GetTickCount64();
 	for (const auto& entry : pending)
 	{
+		if (entry.vail)
+		{
+			if (ww && (ww->SendVailAck(ww, static_cast<UINT16>(entry.windowId), entry.presentId,
+			                           entry.status) != CHANNEL_RC_OK))
+				WLog_Print(getWLog(), WLOG_ERROR, "vail: failed to ack present %" PRIu64,
+				           entry.presentId);
+			continue;
+		}
+		if (!redir)
+			continue;
+
 		GFXREDIR_PRESENT_BUFFER_ACK_PDU ack = {};
 		ack.windowId = entry.windowId;
 		ack.presentId = entry.presentId;
@@ -2776,7 +2843,8 @@ void SdlContext::gfxRedirDropBuffer(UINT64 bufferId)
 
 	_gfxRedirBuffers.erase(bufferId);
 	for (auto it = _gfxRedirTargets.begin(); it != _gfxRedirTargets.end();)
-		it = (it->second.bufferId == bufferId) ? _gfxRedirTargets.erase(it) : std::next(it);
+		it = (!it->second.vail && (it->second.bufferId == bufferId)) ? _gfxRedirTargets.erase(it)
+		                                                             : std::next(it);
 }
 
 void SdlContext::gfxRedirDropPool(UINT64 poolId)
@@ -2787,9 +2855,138 @@ void SdlContext::gfxRedirDropPool(UINT64 poolId)
 		it = (it->second.poolId == poolId) ? _gfxRedirBuffers.erase(it) : std::next(it);
 	for (auto it = _gfxRedirTargets.begin(); it != _gfxRedirTargets.end();)
 	{
-		const bool shown = _gfxRedirBuffers.find(it->second.bufferId) != _gfxRedirBuffers.end();
+		const bool shown = it->second.vail ||
+		                   (_gfxRedirBuffers.find(it->second.bufferId) != _gfxRedirBuffers.end());
 		it = shown ? std::next(it) : _gfxRedirTargets.erase(it);
 	}
+}
+
+void SdlContext::vailOpen(WwDisplayClientContext* ww)
+{
+	WINPR_ASSERT(ww);
+#if defined(_WIN32)
+	if (!_vailWanted || !desktopPresenter() || !SdlWindow::zeroCopyEnabled() ||
+	    !sdl_win32_vail_connect())
+		return;
+
+	ww->custom = this;
+	ww->VailBuffer = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 bufferId,
+	                    UINT64 handle, UINT32 width, UINT32 height, UINT32)
+	{ static_cast<SdlContext*>(context->custom)->vailBuffer(monitor, bufferId, handle, width,
+		                                                    height); };
+	ww->VailPresent = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
+	                     UINT64 bufferId, INT32 x, INT32 y, INT32 width, INT32 height)
+	{
+		static_cast<SdlContext*>(context->custom)
+		    ->vailPresent(monitor, presentId, bufferId, { x, y, width, height });
+	};
+	{
+		std::unique_lock lock(_critical);
+		_vail = ww;
+	}
+	if (ww->SetVail(ww, WWDISPLAY_VAIL_ACTIVE) != CHANNEL_RC_OK)
+		WLog_Print(getWLog(), WLOG_WARN, "vail: cannot tell the server");
+#endif
+}
+
+void SdlContext::vailClose()
+{
+	std::unique_lock lock(_critical);
+	_vail = nullptr;
+	for (auto& [id, buffer] : _vailBuffers)
+	{
+#if defined(_WIN32)
+		if (buffer.handle)
+			CloseHandle(buffer.handle);
+#endif
+		_vailRetired.emplace_back(buffer.monitor, id);
+	}
+	_vailBuffers.clear();
+	_vailNacks.clear();
+	for (auto& [windowId, target] : _gfxRedirTargets)
+	{
+		target.vail = false;
+		target.pending.erase(std::remove_if(target.pending.begin(), target.pending.end(),
+		                                    [](const GfxRedirPending& p) { return p.vail; }),
+		                     target.pending.end());
+	}
+}
+
+void SdlContext::vailBuffer(UINT16 monitor, UINT64 bufferId, UINT64 handle, UINT32 width,
+                            UINT32 height)
+{
+#if defined(_WIN32)
+	void* claimed = (handle != 0) ? sdl_win32_vail_claim(handle) : nullptr;
+	std::unique_lock lock(_critical);
+	if (auto old = _vailBuffers.find(bufferId); old != _vailBuffers.end())
+	{
+		if (old->second.handle)
+			CloseHandle(old->second.handle);
+		_vailRetired.emplace_back(old->second.monitor, bufferId);
+		_vailBuffers.erase(old);
+	}
+	if (handle != 0)
+		_vailBuffers[bufferId] = { claimed, monitor, static_cast<int>(width),
+			                       static_cast<int>(height) };
+#endif
+}
+
+void SdlContext::vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId,
+                             const SDL_Rect& rect)
+{
+	std::unique_lock lock(_critical);
+	auto ww = _vail;
+	if (!ww)
+		return;
+
+	/* The server shares a buffer before presenting it, so one that is not
+	 * here could not be claimed. */
+	SDL_Rect clipped{};
+	const auto buffer = _vailBuffers.find(bufferId);
+	if (buffer != _vailBuffers.end())
+	{
+		const SDL_Rect full{ 0, 0, buffer->second.width, buffer->second.height };
+		(void)SDL_GetRectIntersection(&rect, &full, &clipped);
+	}
+	if ((buffer == _vailBuffers.end()) || (clipped.w <= 0) || (clipped.h <= 0))
+	{
+		lock.unlock();
+		(void)ww->SendVailAck(ww, monitor, presentId,
+		                      (buffer == _vailBuffers.end()) ? 1 : 0);
+		return;
+	}
+
+	auto& target = _gfxRedirTargets[monitor];
+	target.vail = true;
+	target.vailBufferId = bufferId;
+	target.dirty.push_back(clipped);
+	const auto queuedAtNS = SDL_GetTicksNS();
+	target.pending.push_back({ monitor, presentId, GetTickCount64(), queuedAtNS, true });
+	/* shortcut: capped like gfxredir's. */
+	if (SdlWindow::showStats() && (target.arrivalsNS.size() < 1024))
+		target.arrivalsNS.push_back(
+		    (target.lastQueuedAtNS != 0) ? queuedAtNS - target.lastQueuedAtNS : 0);
+	target.lastQueuedAtNS = queuedAtNS;
+	lock.unlock();
+
+	(void)pushUpdate({ clipped });
+}
+
+void SdlContext::vailDropTarget(GfxRedirTarget& target, UINT32 status)
+{
+	if (status != 0)
+		WLog_Print(getWLog(), WLOG_WARN, "vail: cannot show buffer %" PRIu64 ", back to gfxredir",
+		           target.vailBufferId);
+	auto vailPresents = std::stable_partition(target.pending.begin(), target.pending.end(),
+	                                          [](const GfxRedirPending& p) { return p.vail; });
+	for (auto it = target.pending.begin(); it != vailPresents; ++it)
+	{
+		it->status = status;
+		_vailNacks.push_back(*it);
+	}
+	target.pending.erase(target.pending.begin(), vailPresents);
+	target.vail = false;
+	target.dirty.clear();
 }
 
 bool SdlContext::drawToWindows(const std::vector<SDL_Rect>& rects)

@@ -32,6 +32,7 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/client/window_info_service.h>
 #include <freerdp/client/gfxredir.h>
+#include <freerdp/client/wwdisplay.h>
 
 #include <SDL3/SDL.h>
 
@@ -232,6 +233,18 @@ class SdlContext
 	 * wrapping its memory, and the windows showing them. */
 	void gfxRedirDropBuffer(UINT64 bufferId);
 	void gfxRedirDropPool(UINT64 poolId);
+
+	/* VAIL (WEASELWAY.md): the compositor's own GPU buffers instead of
+	 * gfxredir's, on Windows with the presenter and weaselway-vail.exe.
+	 * vailOpen() runs when Weaselway::Display opens and tells the server
+	 * whether VAIL works; the buffer and present callbacks run on its thread.
+	 * A VAIL present takes the place of a gfxredir one for its window, and is
+	 * acked like one, once the GPU has copied it out (including the newest:
+	 * the presenter keeps its own copy). */
+	void vailOpen(WwDisplayClientContext* ww);
+	void vailClose();
+	void vailBuffer(UINT16 monitor, UINT64 bufferId, UINT64 handle, UINT32 width, UINT32 height);
+	void vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId, const SDL_Rect& rect);
 	[[nodiscard]] bool minimizeAllWindows();
 	[[nodiscard]] int exitCode() const;
 	[[nodiscard]] SDL_PixelFormat pixelFormat() const;
@@ -409,6 +422,8 @@ class SdlContext
 		UINT64 presentId = 0;
 		UINT64 queuedAt = 0;
 		Uint64 queuedAtNS = 0; /* SDL_GetTicksNS(), for the stats overlay */
+		bool vail = false;     /* acked on Weaselway::Display */
+		UINT32 status = 0;     /* the VAIL ack's */
 	};
 
 	/* What the server shows in one window (gfxredir windowId = the window's
@@ -425,12 +440,41 @@ class SdlContext
 		/* While the stats are on: time between presents, 0 for the first,
 		 * handed to the window at its next upload. */
 		std::vector<Uint64> arrivalsNS;
+		/* The newest present came over VAIL, from this buffer. */
+		bool vail = false;
+		UINT64 vailBufferId = 0;
+	};
+
+	/* A VAIL buffer: the handle claimed from weaselway-vail.exe, nullptr if
+	 * that failed. */
+	struct VailBuffer
+	{
+		void* handle = nullptr;
+		UINT16 monitor = 0;
+		int width = 0;
+		int height = 0;
 	};
 
 	std::map<UINT64, GfxRedirBuffer> _gfxRedirBuffers;
 	std::map<UINT64, GfxRedirTarget> _gfxRedirTargets; /* by windowId */
 
 	GfxRedirClientContext* _gfxRedir = nullptr;
+
+	/* Guarded by _critical, like the gfxredir state. */
+	WwDisplayClientContext* _vail = nullptr; /* while VAIL is on */
+	std::map<UINT64, VailBuffer> _vailBuffers;  /* by bufferId */
+	/* Retired buffers whose window's presenter may still have them open:
+	 * (windowId, bufferId). */
+	std::vector<std::pair<UINT64, UINT64>> _vailRetired;
+	/* VAIL presents acked without being drawn, by the next
+	 * gfxRedirCompletePresent(). */
+	std::vector<GfxRedirPending> _vailNacks;
+	/* /sdl-vail */
+	bool _vailWanted = true;
+	/* Under _critical: the window cannot draw its VAIL presents. They are
+	 * acked with @status, which is an error unless the buffer was retired
+	 * and the server sends the screen again anyway. */
+	void vailDropTarget(GfxRedirTarget& target, UINT32 status);
 
 	/* Tracing: how a frame moves from the channel thread to the screen. */
 	UINT64 _gfxRedirDrawnAt = 0;    /* tick when the SDL thread last uploaded */

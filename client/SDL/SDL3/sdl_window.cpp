@@ -412,16 +412,34 @@ bool SdlWindow::drawRect(SDL_Surface* surface, SDL_Point offset, const SDL_Rect&
 	return blit(surface, srcRect, dstRect);
 }
 
-bool SdlWindow::presenterUpload(SDL_Surface* surface, SDL_Point offset, const SDL_FPoint& scale,
+bool SdlWindow::drawShared(void* handle, Uint64 id, int w, int h, SDL_Point offset,
+                           const SDL_FPoint& scale, const std::vector<SDL_Rect>& rects)
+{
+	if (!_presenter)
+		return false;
+	return presenterUpload(nullptr, handle, id, w, h, offset, scale, rects);
+}
+
+void SdlWindow::dropShared(Uint64 id)
+{
+#if defined(_WIN32)
+	if (_presenter)
+		_presenter->dropShared(id);
+#endif
+}
+
+bool SdlWindow::presenterUpload(SDL_Surface* surface, void* sharedHandle, Uint64 sharedId, int w,
+                                int h, SDL_Point offset, const SDL_FPoint& scale,
                                 const std::vector<SDL_Rect>& rects)
 {
 #if defined(_WIN32)
-	WINPR_ASSERT(surface);
 	_presenter->setMapping(offset, scale);
 
 	const auto start = SDL_GetTicksNS();
 	SdlD3D11Presenter::UploadInfo info;
-	if (!_presenter->upload(surface, rects, &info))
+	const auto uploaded = surface ? _presenter->upload(surface, rects, &info)
+	                              : _presenter->uploadShared(sharedHandle, sharedId, rects, &info);
+	if (!uploaded)
 		return false;
 	const auto now = SDL_GetTicksNS();
 	addStat(STAT_UPLOAD, now - start);
@@ -432,14 +450,14 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, SDL_Point offset, const SD
 		_statsBytes += info.bytes;
 		if (info.bytes > 0)
 		{
-			auto& path = _statsUploads[info.zeroCopy ? 1 : 0];
+			auto& path = _statsUploads[info.vail ? 2 : (info.zeroCopy ? 1 : 0)];
 			path.count++;
 			path.bytes += info.bytes;
 			path.busyNS += now - start;
 		}
 	}
-	_gdiTextureW = surface->w;
-	_gdiTextureH = surface->h;
+	_gdiTextureW = w;
+	_gdiTextureH = h;
 
 	/* In window pixels, where the presenter draws them. */
 	if (showDamage())
@@ -456,7 +474,7 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, SDL_Point offset, const SD
 			                         static_cast<int>(std::ceil(y1) - std::floor(y0)) });
 		};
 		if (rects.empty())
-			toWindow({ 0, 0, surface->w, surface->h });
+			toWindow({ 0, 0, w, h });
 		for (const auto& r : rects)
 			toWindow(r);
 	}
@@ -486,7 +504,8 @@ bool SdlWindow::drawRects(SDL_Surface* surface, SDL_Point offset,
                           const std::vector<SDL_Rect>& rects)
 {
 	if (_presenter)
-		return presenterUpload(surface, offset, { 1.0f, 1.0f }, rects);
+		return presenterUpload(surface, nullptr, 0, surface->w, surface->h, offset, { 1.0f, 1.0f },
+		                       rects);
 	if (rects.empty())
 	{
 		return drawRect(surface, offset, { 0, 0, surface->w, surface->h });
@@ -526,7 +545,7 @@ bool SdlWindow::drawScaledRects(SDL_Surface* surface, const SDL_FPoint& scale,
                                 const std::vector<SDL_Rect>& rects)
 {
 	if (_presenter)
-		return presenterUpload(surface, { 0, 0 }, scale, rects);
+		return presenterUpload(surface, nullptr, 0, surface->w, surface->h, { 0, 0 }, scale, rects);
 	if (rects.empty())
 	{
 		return drawScaledRect(surface, scale, { 0, 0, surface->w, surface->h });
@@ -1812,7 +1831,7 @@ bool SdlWindow::updateStats()
 
 		/* Per upload path, to compare them on the same content: run once with
 		 * and once with -sdl-zero-copy. */
-		static const std::array<const char*, 2> paths = { "cpu copy ", "zero copy" };
+		static const std::array<const char*, 3> paths = { "cpu copy ", "zero copy", "vail     " };
 		for (size_t x = 0; x < _statsUploads.size(); x++)
 		{
 			const auto& path = _statsUploads[x];
