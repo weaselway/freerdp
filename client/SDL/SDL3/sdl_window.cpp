@@ -1360,28 +1360,21 @@ static constexpr BoxStyle s_snackbarStyle = { 0x313033, 1.0f, 0xf4eff4, 0.3f, 1.
 /* A dark Material 3 card (surface container high, 12dp corners). */
 static constexpr BoxStyle s_cardStyle = { 0x2b2930, 0.94f, 0xe6e1e5, 0.9f, 1.2f, 1.0f };
 
-/* Rounded rect's signed distance: negative inside, in pixels. */
-static float roundedRectDistance(float px, float py, float x, float y, float w, float h, float r)
-{
-	const auto qx = std::abs(px - x - w / 2.0f) - (w / 2.0f - r);
-	const auto qy = std::abs(py - y - h / 2.0f) - (h / 2.0f - r);
-	const auto ox = std::max(qx, 0.0f);
-	const auto oy = std::max(qy, 0.0f);
-	return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - r;
-}
-
-/* Lines of text on a rounded Material surface with a drop shadow, as
- * premultiplied BGRA32. The box starts marginX/marginY from the top left,
- * or further if the shadow needs the room. Sizes are in points, times scale.
- * GDI draws the text because SDL only has its 8px debug font. colors tints
- * parts of lines (ASCII only, not after a tab). lineRects gets where each line's text went,
- * for the caller to draw next to it; the box is as wide as the longest, or
- * minTextW. */
-static SDL_Surface* renderTextBox(const std::vector<std::string>& lines, const wchar_t* face,
-                                  float fontSize, float scale, float marginX, float marginY,
-                                  const BoxStyle& style,
-                                  const std::vector<SdlTextColor>& colors = {},
-                                  std::vector<SDL_Rect>* lineRects = nullptr, int minTextW = 0)
+/* Lines of text for a rounded Material surface with a drop shadow, as
+ * premultiplied BGRA32. The surface holds only the text; the presenter draws
+ * the box and shadow under it from the SDL_D3D11_OVERLAY_* properties. The
+ * box starts marginX/marginY from the top left, or further if the shadow
+ * needs the room. Sizes are in points, times scale. GDI draws the text
+ * because SDL only has its 8px debug font. colors tints parts of lines (ASCII
+ * only, not after a tab). lineRects gets where each line's text goes, for the
+ * caller to draw next to it; the box is as wide as the longest, or as what
+ * minTextW returns for those rects. */
+static SDL_Surface*
+renderTextBox(const std::vector<std::string>& lines, const wchar_t* face, float fontSize,
+              float scale, float marginX, float marginY, const BoxStyle& style,
+              const std::vector<SdlTextColor>& colors = {},
+              std::vector<SDL_Rect>* lineRects = nullptr,
+              const std::function<int(const std::vector<SDL_Rect>&)>& minTextW = {})
 {
 	const auto em = fontSize * scale;
 	const auto padX = static_cast<int>(std::lround(em * style.padX));
@@ -1447,19 +1440,18 @@ static SDL_Surface* renderTextBox(const std::vector<std::string>& lines, const w
 		textW = std::max(textW, static_cast<int>(size.cx));
 		lineH = std::max(lineH, static_cast<int>(size.cy));
 	}
-	textW = std::max(textW, minTextW);
+	std::vector<SDL_Rect> rects;
+	for (size_t x = 0; x < lineW.size(); x++)
+		rects.push_back({ left + padX, top + padY + lineH * static_cast<int>(x), lineW[x], lineH });
+	if (minTextW)
+		textW = std::max(textW, minTextW(rects));
+	if (lineRects)
+		*lineRects = std::move(rects);
 	const int textH = lineH * static_cast<int>(wide.size());
 	const int boxW = textW + 2 * padX;
 	const int boxH = textH + 2 * padY;
 	const int w = left + boxW + shadowRoom;
 	const int h = top + boxH + shadowRoom;
-	if (lineRects)
-	{
-		lineRects->clear();
-		for (size_t x = 0; x < lineW.size(); x++)
-			lineRects->push_back(
-			    { left + padX, top + padY + lineH * static_cast<int>(x), lineW[x], lineH });
-	}
 
 	struct Tint
 	{
@@ -1514,40 +1506,31 @@ static SDL_Surface* renderTextBox(const std::vector<std::string>& lines, const w
 			auto dst = static_cast<Uint8*>(surface->pixels) + 1ll * surface->pitch * y;
 			for (int x = 0; x < w; x++)
 			{
-				/* Text over the box over its shadow, premultiplied. The box
-				 * is antialiased over one pixel, the shadow fades out over
-				 * the blur. */
-				const auto px = static_cast<float>(x) + 0.5f;
-				const auto py = static_cast<float>(y) + 0.5f;
-				const auto fl = static_cast<float>(left);
-				const auto ft = static_cast<float>(top);
-				const auto fw = static_cast<float>(boxW);
-				const auto fh = static_cast<float>(boxH);
-				const auto box =
-				    std::clamp(0.5f - roundedRectDistance(px, py, fl, ft, fw, fh, radius), 0.0f,
-				               1.0f) *
-				    style.alpha;
-				const auto s = std::clamp(
-				    0.5f - roundedRectDistance(px, py - drop, fl, ft, fw, fh, radius) / blur, 0.0f,
-				    1.0f);
-				const auto shadow = 0.38f * s * s * (3.0f - 2.0f * s);
-				const auto ink = static_cast<float>(src[4 * x + 1]) / 255.0f;
-
+				const Uint32 ink = src[4 * x + 1];
 				Uint32 rgb = style.text;
-				for (const auto& t : tints)
-					if ((x >= t.x0) && (x < t.x1) && (y >= t.y0) && (y < t.y1))
-						rgb = t.rgb;
-				const auto under = box + shadow * (1.0f - box);
+				if (ink != 0)
+					for (const auto& t : tints)
+						if ((x >= t.x0) && (x < t.x1) && (y >= t.y0) && (y < t.y1))
+							rgb = t.rgb;
 				for (int c = 0; c < 3; c++)
-				{
-					const auto channel = [](Uint32 v, int c)
-					{ return static_cast<float>((v >> (8 * c)) & 0xff); };
-					dst[4 * x + c] = static_cast<Uint8>(std::lround(
-					    ink * channel(rgb, c) + (1.0f - ink) * box * channel(style.surface, c)));
-				}
-				dst[4 * x + 3] =
-				    static_cast<Uint8>(std::lround((ink + (1.0f - ink) * under) * 255.0f));
+					dst[4 * x + c] =
+					    static_cast<Uint8>((ink * ((rgb >> (8 * c)) & 0xff) + 127) / 255);
+				dst[4 * x + 3] = static_cast<Uint8>(ink);
 			}
+		}
+		const auto props = surface ? SDL_GetSurfaceProperties(surface) : 0;
+		if (props)
+		{
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_BOX_X, static_cast<float>(left));
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_BOX_Y, static_cast<float>(top));
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_BOX_W, static_cast<float>(boxW));
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_BOX_H, static_cast<float>(boxH));
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_BOX_RADIUS, radius);
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_BOX_ALPHA, style.alpha);
+			(void)SDL_SetNumberProperty(props, SDL_D3D11_OVERLAY_BOX_COLOR, style.surface);
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_SHADOW_ALPHA, 0.38f);
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_SHADOW_BLUR, blur);
+			(void)SDL_SetFloatProperty(props, SDL_D3D11_OVERLAY_SHADOW_DROP, drop);
 		}
 		(void)SelectObject(dc, oldBitmap);
 	}
@@ -1760,44 +1743,40 @@ std::function<SDL_Surface*()> SdlWindow::overlayJob()
 	return [lines = std::move(lines), colors = std::move(colors), history = std::move(history),
 	        fontSize, scale, em, periodMs, withGraphs, statsLines, winW]() -> SDL_Surface*
 	{
+		/* Right of the stage table, the last lines of _statsText, which is also
+		 * the graphs' legend. The card widens to fit all of the history, as far
+		 * as the window allows. */
+		const auto first = statsLines - STAT_COUNT - 1;
+		const auto gap = static_cast<int>(std::lround(em / 2.0f));
+		const auto barW = std::max(1, static_cast<int>(std::lround(em / 6.0f)));
+		int tableRight = 0;
+		int textRight = 0;
+		std::function<int(const std::vector<SDL_Rect>&)> widen;
+		if (withGraphs)
+			widen = [&](const std::vector<SDL_Rect>& rects)
+			{
+				for (size_t x = 0; x < rects.size(); x++)
+				{
+					textRight = std::max(textRight, rects[x].x + rects[x].w);
+					if ((x >= first) && (x < statsLines))
+						tableRight = std::max(tableRight, rects[x].x + rects[x].w);
+				}
+				const auto left = rects.empty() ? 0 : rects.front().x;
+				textRight = std::max(
+				    textRight,
+				    std::min(tableRight + 2 * gap + static_cast<int>(history.history.size()) * barW,
+				             winW - left));
+				return textRight - left;
+			};
 		std::vector<SDL_Rect> rects;
-		const auto render = [&](int minTextW)
-		{
-			return std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
-			    renderTextBox(lines, L"Consolas", fontSize, scale, 8.0f, 8.0f, s_cardStyle, colors,
-			                  &rects, minTextW),
-			    SDL_DestroySurface);
-		};
-		auto surface = render(0);
+		auto surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
+		    renderTextBox(lines, L"Consolas", fontSize, scale, 8.0f, 8.0f, s_cardStyle, colors,
+		                  &rects, widen),
+		    SDL_DestroySurface);
 		if (!surface)
 			return nullptr;
 		if (withGraphs && (rects.size() == lines.size()))
 		{
-			/* Right of the stage table, the last lines of _statsText, which is
-			 * also the graphs' legend. The card widens to fit all of the history,
-			 * as far as the window allows. */
-			const auto first = statsLines - STAT_COUNT - 1;
-			const auto gap = static_cast<int>(std::lround(em / 2.0f));
-			const auto barW = std::max(1, static_cast<int>(std::lround(em / 6.0f)));
-			int tableRight = 0;
-			int textRight = 0;
-			for (size_t x = 0; x < rects.size(); x++)
-			{
-				textRight = std::max(textRight, rects[x].x + rects[x].w);
-				if ((x >= first) && (x < statsLines))
-					tableRight = std::max(tableRight, rects[x].x + rects[x].w);
-			}
-			const auto left = rects.front().x;
-			const auto wantRight =
-			    std::min(tableRight + 2 * gap + static_cast<int>(history.history.size()) * barW,
-			             winW - left);
-			if (wantRight > textRight)
-			{
-				surface = render(wantRight - left);
-				if (!surface)
-					return nullptr;
-				textRight = wantRight;
-			}
 			const auto& top = rects[first];
 			const SDL_Rect graphs = { tableRight + 2 * gap, top.y, textRight - tableRight - 2 * gap,
 				                      top.h * static_cast<int>(STAT_COUNT + 1) };
