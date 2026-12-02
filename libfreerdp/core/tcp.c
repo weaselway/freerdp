@@ -814,7 +814,12 @@ struct addrinfo* freerdp_tcp_resolve_host(const char* hostname, int port, int ai
 
 	if (status)
 	{
+#if defined(_WIN32)
+		/* gai_strerror is the WCHAR variant with UNICODE defined. */
+		WLog_WARN(TAG, "getaddrinfo(%s) failed with %s", hostname, gai_strerrorA(status));
+#else
 		WLog_WARN(TAG, "getaddrinfo(%s) failed with %s", hostname, gai_strerror(status));
+#endif
 		return nullptr;
 	}
 
