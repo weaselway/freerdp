@@ -102,13 +102,28 @@ namespace
 	    "  return o;\n"
 	    "}\n";
 
-	/* Premultiplied, so fading scales all four channels. */
+	/* The texture over a rounded box over its shadow, all premultiplied, so
+	 * fading scales all four channels. Laid out like OverlayParams. The box is
+	 * antialiased over one pixel, the shadow fades out over the blur. */
 	const char overlayShader[] =
 	    "Texture2D tex : register(t0);\n"
 	    "SamplerState smp : register(s0);\n"
-	    "cbuffer fade : register(b0) { float alpha; };\n"
+	    "cbuffer params : register(b0) {\n"
+	    "  float alpha; float boxAlpha; float shadowAlpha; float radius;\n"
+	    "  float4 box; float3 color; float blur; float drop; float2 size;\n"
+	    "};\n"
+	    "float dist(float2 p) {\n"
+	    "  float2 q = abs(p - box.xy - box.zw / 2) - (box.zw / 2 - radius);\n"
+	    "  return length(max(q, 0)) + min(max(q.x, q.y), 0) - radius;\n"
+	    "}\n"
 	    "float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
-	    "  return tex.Sample(smp, uv) * alpha;\n"
+	    "  float2 p = uv * size;\n"
+	    "  float b = saturate(0.5 - dist(p)) * boxAlpha;\n"
+	    "  float s = saturate(0.5 - dist(p - float2(0, drop)) / blur);\n"
+	    "  float shadow = shadowAlpha * s * s * (3 - 2 * s);\n"
+	    "  float4 under = float4(color * b, b + shadow * (1 - b));\n"
+	    "  float4 t = tex.Sample(smp, uv);\n"
+	    "  return (t + (1 - t.a) * under) * alpha;\n"
 	    "}\n";
 
 	/* Alpha is forced: the X in BGRX is not guaranteed to be 0xff. */
@@ -254,14 +269,29 @@ struct SdlD3D11Presenter::Impl
 	ComPtr<ID3D11PixelShader> ps;
 	ComPtr<ID3D11PixelShader> overlayPs;
 	ComPtr<ID3D11BlendState> overlayBlend;
-	/* The overlay shader's alpha. */
-	ComPtr<ID3D11Buffer> overlayFade;
+	/* The overlay shader's constants, OverlayParams. */
+	ComPtr<ID3D11Buffer> overlayParams;
 	ComPtr<ID3D11SamplerState> sampler;
+	struct OverlayParams
+	{
+		float alpha = 1.0f;
+		float boxAlpha = 0.0f;
+		float shadowAlpha = 0.0f;
+		float radius = 0.0f;
+		std::array<float, 4> box = {};
+		std::array<float, 3> color = {};
+		float blur = 1.0f;
+		float drop = 0.0f;
+		std::array<float, 2> size = { 1.0f, 1.0f };
+		float pad = 0.0f;
+	};
+	static_assert(sizeof(OverlayParams) == 64);
 	struct Overlay
 	{
 		ComPtr<ID3D11ShaderResourceView> view;
 		int w = 0;
 		int h = 0;
+		OverlayParams params;
 	};
 	Overlay overlay;
 	Overlay notification;
@@ -869,7 +899,7 @@ void SdlD3D11Presenter::Impl::release()
 	frameW = 0;
 	frameH = 0;
 	sampler.reset();
-	overlayFade.reset();
+	overlayParams.reset();
 	overlayBlend.reset();
 	overlayPs.reset();
 	ps.reset();
@@ -1030,11 +1060,12 @@ bool SdlD3D11Presenter::Impl::init()
 	if (failed(device->CreateBlendState(&blendDesc, overlayBlend.put()), "CreateBlendState"))
 		return false;
 
-	D3D11_BUFFER_DESC fadeDesc = {};
-	fadeDesc.ByteWidth = 16;
-	fadeDesc.Usage = D3D11_USAGE_DEFAULT;
-	fadeDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-	if (failed(device->CreateBuffer(&fadeDesc, nullptr, overlayFade.put()), "CreateBuffer (fade)"))
+	D3D11_BUFFER_DESC paramsDesc = {};
+	paramsDesc.ByteWidth = sizeof(OverlayParams);
+	paramsDesc.Usage = D3D11_USAGE_DEFAULT;
+	paramsDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	if (failed(device->CreateBuffer(&paramsDesc, nullptr, overlayParams.put()),
+	           "CreateBuffer (overlay params)"))
 		return false;
 
 	{
@@ -1431,6 +1462,24 @@ bool SdlD3D11Presenter::Impl::setOverlay(Overlay& target, SDL_Surface* surface)
 		return false;
 	target.w = surface->w;
 	target.h = surface->h;
+
+	target.params = {};
+	target.params.size = { static_cast<float>(surface->w), static_cast<float>(surface->h) };
+	const auto props = SDL_GetSurfaceProperties(surface);
+	if (!SDL_HasProperty(props, SDL_D3D11_OVERLAY_BOX_W))
+		return true;
+	const auto get = [props](const char* name) { return SDL_GetFloatProperty(props, name, 0.0f); };
+	auto& p = target.params;
+	p.box = { get(SDL_D3D11_OVERLAY_BOX_X), get(SDL_D3D11_OVERLAY_BOX_Y),
+		      get(SDL_D3D11_OVERLAY_BOX_W), get(SDL_D3D11_OVERLAY_BOX_H) };
+	p.radius = get(SDL_D3D11_OVERLAY_BOX_RADIUS);
+	p.boxAlpha = get(SDL_D3D11_OVERLAY_BOX_ALPHA);
+	const auto rgb = SDL_GetNumberProperty(props, SDL_D3D11_OVERLAY_BOX_COLOR, 0);
+	for (size_t c = 0; c < 3; c++)
+		p.color[c] = static_cast<float>((rgb >> (16 - 8 * c)) & 0xff) / 255.0f;
+	p.shadowAlpha = get(SDL_D3D11_OVERLAY_SHADOW_ALPHA);
+	p.blur = std::max(get(SDL_D3D11_OVERLAY_SHADOW_BLUR), 1.0f);
+	p.drop = get(SDL_D3D11_OVERLAY_SHADOW_DROP);
 	return true;
 }
 
@@ -1488,18 +1537,18 @@ bool SdlD3D11Presenter::draw()
 	context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 	context->Draw(3, 0);
 
-	auto fade = _impl->overlayFade.get();
-	const auto setFade = [&](float alpha)
+	auto params = _impl->overlayParams.get();
+	const auto setParams = [&](Impl::OverlayParams data, float alpha)
 	{
-		const std::array<float, 4> data = { alpha, 0.0f, 0.0f, 0.0f };
-		context->UpdateSubresource(fade, 0, nullptr, data.data(), 0, 0);
-		context->PSSetConstantBuffers(0, 1, &fade);
+		data.alpha = alpha;
+		context->UpdateSubresource(params, 0, nullptr, &data, 0, 0);
+		context->PSSetConstantBuffers(0, 1, &params);
 	};
 	const auto drawOverlay = [&](const Impl::Overlay& overlay, int x, int y, float alpha)
 	{
 		if (!overlay.view)
 			return;
-		setFade(alpha);
+		setParams(overlay.params, alpha);
 		viewport.TopLeftX = static_cast<float>(x);
 		viewport.TopLeftY = static_cast<float>(y);
 		viewport.Width = static_cast<float>(overlay.w);
@@ -1514,7 +1563,7 @@ bool SdlD3D11Presenter::draw()
 	};
 	if (!_impl->damage.empty() && _impl->damageView)
 	{
-		setFade(1.0f);
+		setParams({}, 1.0f);
 		view = _impl->damageView.get();
 		context->PSSetShader(_impl->overlayPs.get(), nullptr, 0);
 		context->PSSetShaderResources(0, 1, &view);

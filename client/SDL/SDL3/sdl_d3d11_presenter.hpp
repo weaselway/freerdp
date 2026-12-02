@@ -24,6 +24,20 @@
 
 #include <SDL3/SDL.h>
 
+/* Surface properties for SdlD3D11Presenter::setOverlay(): a rounded box,
+ * floats in surface pixels, its alpha and colour (number, 0xRRGGBB), and its
+ * shadow's alpha, blur and offset down. */
+#define SDL_D3D11_OVERLAY_BOX_X "freerdp.overlay.box.x"
+#define SDL_D3D11_OVERLAY_BOX_Y "freerdp.overlay.box.y"
+#define SDL_D3D11_OVERLAY_BOX_W "freerdp.overlay.box.w"
+#define SDL_D3D11_OVERLAY_BOX_H "freerdp.overlay.box.h"
+#define SDL_D3D11_OVERLAY_BOX_RADIUS "freerdp.overlay.box.radius"
+#define SDL_D3D11_OVERLAY_BOX_ALPHA "freerdp.overlay.box.alpha"
+#define SDL_D3D11_OVERLAY_BOX_COLOR "freerdp.overlay.box.color"
+#define SDL_D3D11_OVERLAY_SHADOW_ALPHA "freerdp.overlay.shadow.alpha"
+#define SDL_D3D11_OVERLAY_SHADOW_BLUR "freerdp.overlay.shadow.blur"
+#define SDL_D3D11_OVERLAY_SHADOW_DROP "freerdp.overlay.shadow.drop"
+
 /* Draws the remote desktop into a window with its own Direct3D 11 device
  * instead of an SDL_Renderer (/sdl-presenter). Two things SDL's renderer
  * cannot do are the point:
@@ -109,7 +123,9 @@ class SdlD3D11Presenter
 	[[nodiscard]] bool present();
 
 	/* A BGRA32 surface with premultiplied alpha drawn over the top left
-	 * corner from the next draw() on; nullptr removes it. */
+	 * corner from the next draw() on; nullptr removes it. With the
+	 * SDL_D3D11_OVERLAY_* properties set, it is drawn over a rounded box with
+	 * a drop shadow. */
 	[[nodiscard]] bool setOverlay(SDL_Surface* surface);
 	/* The same, centered at the top edge, or at the bottom edge. It fades in,
 	 * and out when surface is nullptr. */
