@@ -3426,6 +3426,42 @@ void SdlContext::hideNotification(Uint32 serial)
 		notify({}, 0);
 }
 
+void SdlContext::notifyUploadPath(int path)
+{
+#if defined(_WIN32)
+	/* Every window reports its own change; tell the user once. */
+	if (path == _uploadPath)
+		return;
+	_uploadPath = path;
+
+	using Path = SdlD3D11Presenter::UploadPath;
+	const char* text = nullptr;
+	switch (static_cast<Path>(path))
+	{
+		case Path::vail:
+			text = "GPU sharing: zero copy over VAIL";
+			break;
+		case Path::vailCrossAdapter:
+			text = "GPU sharing over VAIL,\ncopied from the other GPU through system memory";
+			break;
+		case Path::section:
+			text = "Shared memory: frames go through system memory";
+			break;
+		case Path::sectionCpu:
+			text = "Shared memory: frames go through system memory,\ncopied by the CPU";
+			break;
+		case Path::cpu:
+			break;
+	}
+	if (!text)
+		return;
+	WLog_Print(getWLog(), WLOG_INFO, "frames: %s", text);
+	notify(text, 4000);
+#else
+	WINPR_UNUSED(path);
+#endif
+}
+
 bool SdlContext::setResizeable(bool enable)
 {
 	const auto settings = context()->settings;

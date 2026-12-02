@@ -48,6 +48,7 @@ enum
 	SDL_EVENT_USER_RAIL_MOVE,
 	SDL_EVENT_USER_OVERLAY,
 	SDL_EVENT_USER_HIDE_NOTIFICATION,
+	SDL_EVENT_USER_UPLOAD_PATH,
 	SDL_EVENT_USER_CONNECTED,
 	SDL_EVENT_USER_QUIT,
 	/* a mapped renderer (rdpContext::bitmapRenderService) got a frame. Before the dialogs:
