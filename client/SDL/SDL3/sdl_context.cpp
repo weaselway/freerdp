@@ -957,7 +957,7 @@ int SdlContext::sdl_client_thread_connect(std::string& error_msg)
 
 	if (freerdp_settings_get_bool(settings, FreeRDP_AuthenticationOnly))
 	{
-		DWORD code = freerdp_get_last_error(context());
+		const UINT32 code = freerdp_get_last_error(context());
 		freerdp_abort_connect_context(context());
 		WLog_Print(getWLog(), WLOG_ERROR, "Authentication only, %s [0x%08" PRIx32 "] %s",
 		           freerdp_get_last_error_name(code), code, freerdp_get_last_error_string(code));
@@ -1066,7 +1066,7 @@ int SdlContext::sdl_client_thread_run(std::string& error_msg)
 
 			if (freerdp_get_last_error(context()) == FREERDP_ERROR_SUCCESS)
 				WLog_Print(getWLog(), WLOG_ERROR, "WaitForMultipleObjects failed with %" PRIu32 "",
-				           status);
+				           static_cast<UINT32>(status));
 			if (freerdp_get_last_error(context()) == FREERDP_ERROR_SUCCESS)
 				WLog_Print(getWLog(), WLOG_ERROR, "Failed to check FreeRDP event handles");
 			break;
