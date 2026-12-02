@@ -21,6 +21,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -33,6 +34,7 @@
 
 class SdlD3D11Presenter;
 class SdlWin32VBlank;
+class SdlOverlayWorker;
 
 /* Characters [begin, end) of a text line drawn in a colour (0xRRGGBB). */
 struct SdlTextColor
@@ -309,7 +311,17 @@ class SdlWindow
 	bool updateStats();
 	void renderStatsText(SDL_Renderer* renderer);
 	[[nodiscard]] SDL_FRect statsBox() const;
-	void updatePresenterOverlay();
+	/* Draws the overlay, on the overlay thread unless wait is set. */
+	void updatePresenterOverlay(bool wait = false);
+	/* Draws the overlay from copies of what it shows, so it can run on any
+	 * thread; empty with nothing to show. */
+	[[nodiscard]] std::function<SDL_Surface*()> overlayJob();
+	/* Hands a finished overlay to the presenter. */
+	void applyOverlay();
+	/* Drawing the overlay takes tens of ms, which on the drawing thread delay
+	 * frames. Started on first use. */
+	std::unique_ptr<SdlOverlayWorker> _overlayWorker;
+	Uint64 _overlayPostedNs = 0;
 	/* Has the render thread present at the next vblank. */
 	void markPresentPending(Uint64 now);
 	/* Follows setShowStats() from the drawing thread. */
