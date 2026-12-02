@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   weaselway-vail.msi: installs the VAIL broker service (weaselway-vail.c) into
-  %ProgramFiles%\Weaselway, or into INSTALLFOLDER given on the command line:
-  msiexec /i weaselway-vail.msi INSTALLFOLDER="D:\Weaselway". Upgrades keep
-  the folder. Built with wixl by flake.nix, which passes Version and Bin (a
-  folder with weaselway-vail.exe and an empty weaselway-vail.log).
+  %ProgramFiles%\Weaselway. Built with wixl by flake.nix, which passes
+  Version and Bin (a folder with weaselway-vail.exe and an empty
+  weaselway-vail.log).
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="Weaselway VAIL service" Language="1033" Version="$(var.Version)"
@@ -16,23 +15,14 @@
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPHELPLINK" Value="https://github.com/weaselway/weaselway" />
 
-    <!-- The folder of the last install, so that an upgrade stays there. -->
-    <Property Id="INSTALLFOLDER">
-      <RegistrySearch Id="FolderSearch" Root="HKLM" Key="Software\Weaselway\VAIL"
-                      Name="InstallFolder" Type="raw" />
-    </Property>
-
+    <!-- Mixed case, so not a public property: msiexec cannot move the
+         service out of Program Files, where only administrators can write. -->
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
-        <Directory Id="INSTALLFOLDER" Name="Weaselway">
+        <Directory Id="VailFolder" Name="Weaselway">
           <Component Id="Service" Guid="8ecc14ae-b4b6-4e36-8279-9766358e1c96">
             <File Id="VailExe" Name="weaselway-vail.exe" Source="$(var.Bin)/weaselway-vail.exe"
                   KeyPath="yes" />
-            <!-- SecureFolder creates the folder, so Windows Installer does
-                 not count it as its own and would leave it behind. -->
-            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
-            <RegistryValue Root="HKLM" Key="Software\Weaselway\VAIL" Name="InstallFolder"
-                           Type="string" Value="[INSTALLFOLDER]" />
             <!-- shortcut: wixl 0.106 has no RemoveFile, so the service's log is
                  installed empty to have uninstall delete it; switch to
                  RemoveFile once nixpkgs has a wixl with it. -->
@@ -46,24 +36,6 @@
         </Directory>
       </Directory>
     </Directory>
-
-    <!-- Before the files go in, a copy of weaselway-vail.exe from the Binary
-         table creates or checks INSTALLFOLDER and gives it permissions only
-         administrators can change; it fails the install with error 1722 if
-         users could change the folder. It runs from that copy so that
-         nobody can swap the exe it runs as SYSTEM. shortcut: wixl has no
-         BinaryKey with ExeCommand, so this is written as a type 50 action and
-         flake.nix rewrites it to type 2; drop that once wixl has it.
-         Sequence 3990 is just before InstallFiles (4000).
-         "[INSTALLFOLDER]\" ends in two backslashes, which the command line
-         parser reads as one before the closing quote. -->
-    <Binary Id="VailCheck" SourceFile="$(var.Bin)/weaselway-vail.exe" />
-    <CustomAction Id="SecureFolder" Property="VailCheck"
-                  ExeCommand="--secure-folder &quot;[INSTALLFOLDER]\&quot;"
-                  Execute="deferred" Impersonate="no" Return="check" />
-    <InstallExecuteSequence>
-      <Custom Action="SecureFolder" Sequence="3990">NOT REMOVE~="ALL"</Custom>
-    </InstallExecuteSequence>
 
     <Feature Id="Complete" Level="1">
       <ComponentRef Id="Service" />
