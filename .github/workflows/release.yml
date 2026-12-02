@@ -26,10 +26,13 @@ jobs:
           # The name and the flat layout are what weaselway's
           # install-freerdp.sh downloads and unpacks.
           asset="freerdp-${GITHUB_REF_NAME}.zip"
-          (cd result/bin && zip -9 "${GITHUB_WORKSPACE}/${asset}" sdl-freerdp.exe weaselway-vail.exe ./*.dll)
+          (cd result/bin && zip -9 "${GITHUB_WORKSPACE}/${asset}" sdl-freerdp.exe ./*.dll)
+          # The VAIL service comes as an installer; tags are vX.Y.Z.
+          msi="weaselway-vail-${GITHUB_REF_NAME}.msi"
+          nix shell --inputs-from . nixpkgs#msitools -c ./build-vail-msi.sh "${GITHUB_REF_NAME#v}" result/bin "${msi}"
           # If a release already exists for this tag, `gh release create`
           # fails and the workflow fails with it rather than replacing a
           # published artifact.
-          gh release create "${GITHUB_REF_NAME}" "${asset}" \
+          gh release create "${GITHUB_REF_NAME}" "${asset}" "${msi}" \
               --title "${GITHUB_REF_NAME}" \
               --generate-notes
