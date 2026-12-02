@@ -42,6 +42,22 @@ extern "C"
 	 * thread. 0 again when the channel closes. */
 	typedef void (*pcWwDisplayInhibit)(WwDisplayClientContext* context, UINT32 flags);
 
+	/* Remembers WWDISPLAY_VAIL_* flags and sends them like the refresh rate. */
+	typedef UINT (*pcWwDisplaySetVail)(WwDisplayClientContext* context, UINT32 flags);
+
+	/* Sends WWDISPLAY_PDU_VAIL_ACK if the server has the channel open. */
+	typedef UINT (*pcWwDisplaySendVailAck)(WwDisplayClientContext* context, UINT16 monitor,
+	                                       UINT64 presentId, UINT32 status);
+
+	/* Set by the client: WWDISPLAY_PDU_VAIL_BUFFER and _PRESENT, on the
+	 * channel's thread. */
+	typedef void (*pcWwDisplayVailBuffer)(WwDisplayClientContext* context, UINT16 monitor,
+	                                      UINT64 bufferId, UINT64 handle, UINT32 width,
+	                                      UINT32 height, UINT32 format);
+	typedef void (*pcWwDisplayVailPresent)(WwDisplayClientContext* context, UINT16 monitor,
+	                                       UINT64 presentId, UINT64 bufferId, INT32 x, INT32 y,
+	                                       INT32 width, INT32 height);
+
 	struct s_wwdisplay_client_context
 	{
 		void* handle;
@@ -50,6 +66,10 @@ extern "C"
 		pcWwDisplaySetRefreshRate SetRefreshRate;
 		pcWwDisplaySendPresentTiming SendPresentTiming;
 		pcWwDisplayInhibit Inhibit;
+		pcWwDisplaySetVail SetVail;
+		pcWwDisplaySendVailAck SendVailAck;
+		pcWwDisplayVailBuffer VailBuffer;
+		pcWwDisplayVailPresent VailPresent;
 	};
 
 #ifdef __cplusplus
