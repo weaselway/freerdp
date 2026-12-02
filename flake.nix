@@ -38,11 +38,11 @@
     in
     {
       # The Windows client, sdl-freerdp.exe with SDL3.dll and SDL3_ttf.dll next
-      # to it, as a package. Built by build-freerdp.sh itself, so the cmake
-      # flags and the dependency pins stay in one place: the SDL3, SDL3_ttf and
-      # OpenSSL archives it would download are fetched here instead, at the
-      # versions and hashes read out of the script, and unpacked where it looks
-      # for them.
+      # to it and the VAIL broker weaselway-vail.exe, as a package. Built by
+      # build-freerdp.sh itself, so the cmake flags and the dependency pins stay
+      # in one place: the SDL3, SDL3_ttf and OpenSSL archives it would download
+      # are fetched here instead, at the versions and hashes read out of the
+      # script, and unpacked where it looks for them.
       packages = forAllSystems (
         pkgs:
         let
@@ -99,7 +99,7 @@
             installPhase = ''
               runHook preInstall
               # Executable, or WSL interop will not run it from the store.
-              install -Dm755 -t $out/bin build/sdl-freerdp.exe
+              install -Dm755 -t $out/bin build/sdl-freerdp.exe build/weaselway-vail.exe
               install -Dm644 -t $out/bin build/SDL3.dll build/SDL3_ttf.dll
               runHook postInstall
             '';
