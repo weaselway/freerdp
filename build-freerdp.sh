@@ -186,5 +186,5 @@ fi
 
 cmake --build "$BUILD_DIR"
 
-cp -v "${BUILD_DIR}/client/SDL/SDL3/sdl-freerdp.exe" "${BUILD_DIR}/client/SDL/SDL3/weaselway-vail.exe" "${SOURCE}/build/"
+cp -v "${BUILD_DIR}/client/SDL/SDL3/sdl-freerdp.exe" "${SOURCE}/build/"
 cp -v "$SDL3_PREFIX/bin/SDL3.dll" "$SDL3_TTF_PREFIX/bin/SDL3_ttf.dll" "${SOURCE}/build/"

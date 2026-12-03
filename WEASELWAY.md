@@ -12,15 +12,13 @@ nix develop -c ./build-freerdp.sh
 The same build as a package, which is what CI and the weaselway image use:
 
 ```sh
-nix build .#sdl-freerdp      # result/bin/sdl-freerdp.exe, weaselway-vail.exe, weaselway-vail.msi, SDL3.dll, SDL3_ttf.dll
+nix build .#sdl-freerdp      # result/bin/sdl-freerdp.exe, SDL3.dll, SDL3_ttf.dll
 ```
 
 Output, all in `build/`:
 
 - `sdl-freerdp.exe`: statically linked; imports only Windows system DLLs
   (UCRT `api-ms-win-crt-*`) plus SDL
-- `weaselway-vail.exe`: the optional service for
-  [zero copy over VAIL](#zero-copy-over-vail)
 - `SDL3.dll`, `SDL3_ttf.dll`: copy these next to the exe
 
 The cmake configuration lives in [build-freerdp.sh](build-freerdp.sh) and is
@@ -169,11 +167,11 @@ through gfxredir as before.
 ## CI
 
 [build.yml](.github/workflows/build.yml) builds the package on pushes to
-`main` and on pull requests and uploads the client, its DLLs and
-`weaselway-vail.msi` as an artifact.
+`main` and on pull requests and uploads the client and its DLLs as an
+artifact.
 [release.yml](.github/workflows/release.yml) does the same for a tag and
 attaches `freerdp-<tag>.zip`, for running the client without the weaselway
-image, and the MSI on its own as `weaselway-vail-<tag>.msi` to a release. Both use weaselway.cachix.org and push what
+image, to a release. Both use weaselway.cachix.org and push what
 they build to it (token in the `CACHIX_AUTH_TOKEN` secret), so the toolchain
 is not compiled on every run and the weaselway image build finds the client
 there. Pull requests from forks get no secrets and only read the cache.
