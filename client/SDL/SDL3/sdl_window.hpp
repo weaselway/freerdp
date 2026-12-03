@@ -200,11 +200,14 @@ class SdlWindow
 	 * stderr goes nowhere when started from WSL. Turns the stats on. */
 	static bool setStatsLog(const char* path);
 
+	/* The notification's background (0xRRGGBB): a Material 3 snackbar's. */
+	static constexpr Uint32 notificationColor = 0x313033;
+
 	/* A notification centered at the top or bottom, fontSize in points; empty text
 	 * hides it. SDL thread. Shows from the next present, so ask for a redraw
 	 * when this returns true. Only the presenter draws it. */
 	[[nodiscard]] bool setNotification(const std::string& text, float fontSize = 15.0f,
-	                                   bool bottom = false);
+	                                   bool bottom = false, Uint32 color = notificationColor);
 
 	/* Where a frame's time goes, in the order the stages run. Each is summed
 	 * over one frame (a frame can be several blits) and shown by the stats
@@ -416,6 +419,7 @@ class SdlWindow
 	std::atomic<UINT16> _monitorIndex = 0; /* read by the render thread */
 
 	std::string _notificationText; /* SDL thread */
+	Uint32 _notificationColor = notificationColor; /* SDL thread */
 	/* Handed to the presenter on the render thread. Kept to set it again after
 	 * the presenter lost its device. */
 	std::mutex _notificationLock;

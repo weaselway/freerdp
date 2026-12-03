@@ -98,8 +98,10 @@ class SdlContext
 
 	/* Show text in every window, hidden after hideAfterMs if that is not 0 and
 	 * nothing else was shown since. hideNotification() is for the
-	 * SDL_EVENT_USER_HIDE_NOTIFICATION that timer sends. */
-	void notify(const std::string& text, Uint32 hideAfterMs);
+	 * SDL_EVENT_USER_HIDE_NOTIFICATION that timer sends. color is the
+	 * background, 0xRRGGBB. */
+	void notify(const std::string& text, Uint32 hideAfterMs,
+	            Uint32 color = SdlWindow::notificationColor);
 	void hideNotification(Uint32 serial);
 	/* For SDL_EVENT_USER_UPLOAD_PATH: say how frames reach the windows when
 	 * that changes (a SdlD3D11Presenter::UploadPath). */
