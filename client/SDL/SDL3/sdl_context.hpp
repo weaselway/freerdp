@@ -239,16 +239,17 @@ class SdlContext
 	void gfxRedirDropBuffer(UINT64 bufferId);
 	void gfxRedirDropPool(UINT64 poolId);
 
-	/* VAIL (WEASELWAY.md): the compositor's own GPU buffers instead of
-	 * gfxredir's, on Windows with the presenter and weaselway-vail.exe.
-	 * vailOpen() runs when Weaselway::Display opens and tells the server
-	 * whether VAIL works; the buffer and present callbacks run on its thread.
-	 * A VAIL present takes the place of a gfxredir one for its window, and is
-	 * acked like one, once the GPU has copied it out (including the newest:
-	 * the presenter keeps its own copy). */
+	/* VAIL (WEASELWAY.md): two GPU textures per window, shared with the WSL
+	 * VM, which the compositor draws into instead of gfxredir's shared
+	 * memory; on Windows with the presenter. vailOpen() runs when
+	 * Weaselway::Display opens and tells the server whether VAIL works; the
+	 * target and present callbacks run on its thread. A VAIL present takes
+	 * the place of a gfxredir one for its window, and is acked like one, once
+	 * the window no longer reads the other texture. */
 	void vailOpen(WwDisplayClientContext* ww);
 	void vailClose();
-	void vailBuffer(UINT16 monitor, UINT64 bufferId, UINT64 handle, UINT32 width, UINT32 height);
+	void vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UINT32 height, UINT32 luidLow,
+	                INT32 luidHigh);
 	void vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId, const SDL_Rect& rect);
 	[[nodiscard]] bool minimizeAllWindows();
 	[[nodiscard]] int exitCode() const;
@@ -451,8 +452,7 @@ class SdlContext
 		UINT64 vailBufferId = 0;
 	};
 
-	/* A VAIL buffer: the handle claimed from weaselway-vail.exe, nullptr if
-	 * that failed. */
+	/* A VAIL texture's NT handle, kept open while the guest may use it. */
 	struct VailBuffer
 	{
 		void* handle = nullptr;
@@ -469,6 +469,17 @@ class SdlContext
 	/* Guarded by _critical, like the gfxredir state. */
 	WwDisplayClientContext* _vail = nullptr; /* while VAIL is on */
 	std::map<UINT64, VailBuffer> _vailBuffers;  /* by bufferId */
+	/* VAIL_TARGETs whose window has not made the textures yet. */
+	struct VailRequest
+	{
+		UINT16 monitor = 0;
+		UINT32 generation = 0;
+		int width = 0;
+		int height = 0;
+		UINT32 luidLow = 0;
+		INT32 luidHigh = 0;
+	};
+	std::vector<VailRequest> _vailRequests;
 	/* Retired buffers whose window's presenter may still have them open:
 	 * (windowId, bufferId). */
 	std::vector<std::pair<UINT64, UINT64>> _vailRetired;
@@ -481,6 +492,9 @@ class SdlContext
 	 * acked with @status, which is an error unless the buffer was retired
 	 * and the server sends the screen again anyway. */
 	void vailDropTarget(GfxRedirTarget& target, UINT32 status);
+	/* On the render thread, without _critical: makes the textures of the
+	 * window's VAIL request, if any, and sends them to the server. */
+	void vailMakeBuffers(SdlWindow& window);
 
 	/* Tracing: how a frame moves from the channel thread to the screen. */
 	UINT64 _gfxRedirDrawnAt = 0;    /* tick when the SDL thread last uploaded */

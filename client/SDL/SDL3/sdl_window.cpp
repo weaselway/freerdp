@@ -479,12 +479,21 @@ bool SdlWindow::drawRect(SDL_Surface* surface, SDL_Point offset, const SDL_Rect&
 	return blit(surface, srcRect, dstRect);
 }
 
-bool SdlWindow::drawShared(void* handle, Uint64 id, int w, int h, SDL_Point offset,
-                           const SDL_FPoint& scale, const std::vector<SDL_Rect>& rects)
+void* SdlWindow::createShared(Uint64 id, int w, int h, Uint32 luidLow, Sint32 luidHigh)
+{
+#if defined(_WIN32)
+	if (_presenter)
+		return _presenter->createShared(id, w, h, luidLow, luidHigh);
+#endif
+	return nullptr;
+}
+
+bool SdlWindow::drawShared(Uint64 id, int w, int h, SDL_Point offset, const SDL_FPoint& scale,
+                           const std::vector<SDL_Rect>& rects)
 {
 	if (!_presenter)
 		return false;
-	return presenterUpload(nullptr, handle, id, w, h, offset, scale, rects);
+	return presenterUpload(nullptr, id, w, h, offset, scale, rects);
 }
 
 void SdlWindow::dropShared(Uint64 id)
@@ -495,8 +504,8 @@ void SdlWindow::dropShared(Uint64 id)
 #endif
 }
 
-bool SdlWindow::presenterUpload(SDL_Surface* surface, void* sharedHandle, Uint64 sharedId, int w,
-                                int h, SDL_Point offset, const SDL_FPoint& scale,
+bool SdlWindow::presenterUpload(SDL_Surface* surface, Uint64 sharedId, int w, int h,
+                                SDL_Point offset, const SDL_FPoint& scale,
                                 const std::vector<SDL_Rect>& rects)
 {
 #if defined(_WIN32)
@@ -505,7 +514,7 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, void* sharedHandle, Uint64
 	const auto start = SDL_GetTicksNS();
 	SdlD3D11Presenter::UploadInfo info;
 	const auto uploaded = surface ? _presenter->upload(surface, rects, &info)
-	                              : _presenter->uploadShared(sharedHandle, sharedId, rects, &info);
+	                              : _presenter->uploadShared(sharedId, rects, &info);
 	if (!uploaded)
 		return false;
 	const auto now = SDL_GetTicksNS();
@@ -587,8 +596,7 @@ bool SdlWindow::drawRects(SDL_Surface* surface, SDL_Point offset,
                           const std::vector<SDL_Rect>& rects)
 {
 	if (_presenter)
-		return presenterUpload(surface, nullptr, 0, surface->w, surface->h, offset, { 1.0f, 1.0f },
-		                       rects);
+		return presenterUpload(surface, 0, surface->w, surface->h, offset, { 1.0f, 1.0f }, rects);
 	if (rects.empty())
 	{
 		return drawRect(surface, offset, { 0, 0, surface->w, surface->h });
@@ -628,7 +636,7 @@ bool SdlWindow::drawScaledRects(SDL_Surface* surface, const SDL_FPoint& scale,
                                 const std::vector<SDL_Rect>& rects)
 {
 	if (_presenter)
-		return presenterUpload(surface, nullptr, 0, surface->w, surface->h, { 0, 0 }, scale, rects);
+		return presenterUpload(surface, 0, surface->w, surface->h, { 0, 0 }, scale, rects);
 	if (rects.empty())
 	{
 		return drawScaledRect(surface, scale, { 0, 0, surface->w, surface->h });
