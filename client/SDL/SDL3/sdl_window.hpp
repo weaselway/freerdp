@@ -97,10 +97,10 @@ class SdlWindow
 	/* True while a zero copy still reads the gfxredir buffer it was given:
 	 * no acks until then. copyHandle() is a Win32 HANDLE set when it is done. */
 	[[nodiscard]] bool copyPending() const;
-	/* With the presenter only: draw a GPU buffer of the WSL guest's, w x h,
-	 * which the presenter opens from the NT handle once per id (see
-	 * SdlD3D11Presenter::uploadShared()). dropShared() lets the id go. */
-	[[nodiscard]] bool drawShared(void* handle, Uint64 id, int w, int h, SDL_Point offset,
+	/* With the presenter only: make a VAIL texture, draw it, let it go (see
+	 * SdlD3D11Presenter::createShared()). */
+	[[nodiscard]] void* createShared(Uint64 id, int w, int h, Uint32 luidLow, Sint32 luidHigh);
+	[[nodiscard]] bool drawShared(Uint64 id, int w, int h, SDL_Point offset,
 	                              const SDL_FPoint& scale, const std::vector<SDL_Rect>& rects);
 	void dropShared(Uint64 id);
 	[[nodiscard]] void* copyHandle() const;
@@ -331,9 +331,9 @@ class SdlWindow
 	void syncStatsToggle();
 	bool _statsOn = false;
 
-	/* From the surface, or without one from the guest's GPU buffer. */
-	[[nodiscard]] bool presenterUpload(SDL_Surface* surface, void* sharedHandle, Uint64 sharedId,
-	                                   int w, int h, SDL_Point offset, const SDL_FPoint& scale,
+	/* From the surface, or without one from a VAIL texture. */
+	[[nodiscard]] bool presenterUpload(SDL_Surface* surface, Uint64 sharedId, int w, int h,
+	                                   SDL_Point offset, const SDL_FPoint& scale,
 	                                   const std::vector<SDL_Rect>& rects);
 	void presenterPresent(const std::vector<SDL_Rect>& damage);
 	void recordPresentTiming();

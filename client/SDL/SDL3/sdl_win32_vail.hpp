@@ -1,6 +1,6 @@
 /**
  * FreeRDP: A Remote Desktop Protocol Implementation
- * The viewer's side of weaselway-vail.exe, see WEASELWAY.md
+ * Sharing textures with the WSL VM over VAIL, see WEASELWAY.md
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,12 +19,10 @@
 
 #include <cstdint>
 
-/* Connects to the service, once per process, and has it register with the
- * running WSL VM. False without the service, or when it cannot register:
- * then there is no VAIL. Blocks for as long as the service takes. */
-bool sdl_win32_vail_connect();
+/* True if a WSL VM runs that textures can be shared with. */
+bool sdl_win32_vail_available();
 
-/* Moves a handle the guest shared with the host (its value in the service)
- * into this process. A Win32 HANDLE, which the caller closes; nullptr if the
- * service refused. Thread safe. */
-void* sdl_win32_vail_claim(uint64_t handle);
+/* Shares the resource behind an NT handle, which stays the caller's, with the
+ * running WSL VM. Returns the token the guest claims it with (dxgdrm's
+ * DRM_IOCTL_DXGDRM_CLAIM_HOST_RESOURCE), 0 if it failed. Needs no elevation. */
+uint64_t sdl_win32_vail_share(void* handle);

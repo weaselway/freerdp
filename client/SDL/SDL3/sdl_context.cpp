@@ -113,8 +113,8 @@ SdlContext::SdlContext(rdpContext* context)
 	                  "-sdl-zero-copy to copy them with the CPU" });
 	_args.push_back({ sdl_vail, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1,
 	                  nullptr,
-	                  "Presenter takes the compositor's GPU buffers through weaselway-vail.exe "
-	                  "where it runs (Windows), -sdl-vail for gfxredir" });
+	                  "Presenter shares GPU textures with the WSL VM for the compositor to draw "
+	                  "into (Windows), -sdl-vail for gfxredir" });
 	_args.push_back({ sdl_touchpad_gestures, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse,
 	                  nullptr, -1, nullptr,
 	                  "Forward 3+ finger touchpad gestures as touch input (Windows)" });
@@ -1200,6 +1200,7 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 	WINPR_ASSERT(gdi);
 
 	auto size = window.rect();
+	vailMakeBuffers(window);
 
 	const auto lockStart = SDL_GetTicksNS();
 	std::unique_lock lock(_critical);
@@ -1324,8 +1325,8 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 			            static_cast<float>(size.h) / static_cast<float>(gdi->height) };
 		if (vail)
 		{
-			if (!window.drawShared(vail->handle, vailId, vail->width, vail->height, { 0, 0 },
-			                       _localScale, sharedRects))
+			if (!window.drawShared(vailId, vail->width, vail->height, { 0, 0 }, _localScale,
+			                       sharedRects))
 				vailDropTarget(*target, 1);
 		}
 		else if (!window.drawScaledRects(surface, _localScale,
@@ -1334,8 +1335,8 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 	}
 	else if (vail)
 	{
-		if (!window.drawShared(vail->handle, vailId, vail->width, vail->height, { 0, 0 },
-		                       { 1.0f, 1.0f }, sharedRects))
+		if (!window.drawShared(vailId, vail->width, vail->height, { 0, 0 }, { 1.0f, 1.0f },
+		                       sharedRects))
 			vailDropTarget(*target, 1);
 	}
 	else
@@ -2811,14 +2812,16 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 	WINPR_ASSERT(ww);
 #if defined(_WIN32)
 	if (!_vailWanted || !desktopPresenter() || !SdlWindow::zeroCopyEnabled() ||
-	    !sdl_win32_vail_connect())
+	    !sdl_win32_vail_available())
 		return;
 
 	ww->custom = this;
-	ww->VailBuffer = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 bufferId,
-	                    UINT64 handle, UINT32 width, UINT32 height, UINT32)
-	{ static_cast<SdlContext*>(context->custom)->vailBuffer(monitor, bufferId, handle, width,
-		                                                    height); };
+	ww->VailTarget = [](WwDisplayClientContext* context, UINT16 monitor, UINT32 generation,
+	                    UINT32 width, UINT32 height, UINT32, UINT32 luidLow, INT32 luidHigh)
+	{
+		static_cast<SdlContext*>(context->custom)
+		    ->vailTarget(monitor, generation, width, height, luidLow, luidHigh);
+	};
 	ww->VailPresent = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
 	                     UINT64 bufferId, INT32 x, INT32 y, INT32 width, INT32 height)
 	{
@@ -2847,6 +2850,7 @@ void SdlContext::vailClose()
 		_vailRetired.emplace_back(buffer.monitor, id);
 	}
 	_vailBuffers.clear();
+	_vailRequests.clear();
 	_vailNacks.clear();
 	for (auto& [windowId, target] : _gfxRedirTargets)
 	{
@@ -2857,22 +2861,92 @@ void SdlContext::vailClose()
 	}
 }
 
-void SdlContext::vailBuffer(UINT16 monitor, UINT64 bufferId, UINT64 handle, UINT32 width,
-                            UINT32 height)
+/* The format is always DRM_FORMAT_ARGB8888, BGRA here. */
+void SdlContext::vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UINT32 height,
+                            UINT32 luidLow, INT32 luidHigh)
 {
 #if defined(_WIN32)
-	void* claimed = (handle != 0) ? sdl_win32_vail_claim(handle) : nullptr;
-	std::unique_lock lock(_critical);
-	if (auto old = _vailBuffers.find(bufferId); old != _vailBuffers.end())
 	{
-		if (old->second.handle)
-			CloseHandle(old->second.handle);
-		_vailRetired.emplace_back(old->second.monitor, bufferId);
-		_vailBuffers.erase(old);
+		std::unique_lock lock(_critical);
+		if (!_vail)
+			return;
+		for (auto it = _vailBuffers.begin(); it != _vailBuffers.end();)
+		{
+			if (it->second.monitor != monitor)
+			{
+				++it;
+				continue;
+			}
+			CloseHandle(it->second.handle);
+			_vailRetired.emplace_back(monitor, it->first);
+			it = _vailBuffers.erase(it);
+		}
+		_vailRequests.erase(std::remove_if(_vailRequests.begin(), _vailRequests.end(),
+		                                   [monitor](const VailRequest& r)
+		                                   { return r.monitor == monitor; }),
+		                    _vailRequests.end());
+		_vailRequests.push_back({ monitor, generation, static_cast<int>(width),
+		                          static_cast<int>(height), luidLow, luidHigh });
 	}
-	if (handle != 0)
-		_vailBuffers[bufferId] = { claimed, monitor, static_cast<int>(width),
-			                       static_cast<int>(height) };
+	/* The window makes them on the render thread, where its presenter lives. */
+	(void)pushUpdate({ { 0, 0, 1, 1 } });
+#endif
+}
+
+void SdlContext::vailMakeBuffers(SdlWindow& window)
+{
+#if defined(_WIN32)
+	VailRequest request;
+	WwDisplayClientContext* ww = nullptr;
+	{
+		std::unique_lock lock(_critical);
+		const auto it =
+		    std::find_if(_vailRequests.begin(), _vailRequests.end(), [&window](const VailRequest& r)
+		                 { return r.monitor == window.monitorIndex(); });
+		if (it == _vailRequests.end())
+			return;
+		request = *it;
+		_vailRequests.erase(it);
+		ww = _vail;
+	}
+	if (!ww)
+		return;
+
+	for (UINT32 index = 0; index < 2; index++)
+	{
+		const UINT64 id = (UINT64{ request.generation } << 8) | index;
+		auto handle = window.createShared(id, request.width, request.height, request.luidLow,
+		                                  request.luidHigh);
+		if (!handle)
+			WLog_Print(getWLog(), WLOG_WARN,
+			           "vail: monitor %" PRIu16 ": cannot make a %dx%d texture", request.monitor,
+			           request.width, request.height);
+		const auto token = handle ? sdl_win32_vail_share(handle) : 0;
+		bool stale = false;
+		if (token != 0)
+		{
+			std::unique_lock lock(_critical);
+			/* A newer target or a closed channel retired it already. */
+			stale = (_vail != ww) || std::any_of(_vailRequests.begin(), _vailRequests.end(),
+			                                     [&request](const VailRequest& r)
+			                                     { return r.monitor == request.monitor; });
+			if (!stale)
+				_vailBuffers[id] = { handle, request.monitor, request.width, request.height };
+		}
+		if ((token == 0) || stale)
+		{
+			if (handle)
+				CloseHandle(handle);
+			window.dropShared(id);
+		}
+		if (stale)
+			return;
+		if (ww->SendVailBuffer(ww, request.monitor, request.generation, index, token) !=
+		    CHANNEL_RC_OK)
+			WLog_Print(getWLog(), WLOG_WARN, "vail: cannot send buffer %" PRIu64, id);
+	}
+#else
+	WINPR_UNUSED(window);
 #endif
 }
 
