@@ -193,7 +193,7 @@ SdlWindow::SdlWindow(SdlWindow&& other) noexcept
       _displayID(other._displayID), _offset_x(other._offset_x), _offset_y(other._offset_y),
       _monitor(other._monitor), _monitorIndex(other._monitorIndex.load()),
       _notificationText(std::move(other._notificationText)),
-      _notification(std::move(other._notification)),
+      _notificationColor(other._notificationColor), _notification(std::move(other._notification)),
       _notificationChanged(other._notificationChanged),
       _notificationBottom(other._notificationBottom)
 {
@@ -1350,7 +1350,7 @@ struct BoxStyle
 	float padY;
 };
 /* A Material 3 snackbar (inverse surface, 4dp corners at 14sp). */
-static constexpr BoxStyle s_snackbarStyle = { 0x313033, 1.0f, 0xf4eff4, 0.3f, 1.15f, 1.0f };
+static constexpr BoxStyle s_snackbarStyle = { SdlWindow::notificationColor, 1.0f, 0xf4eff4, 0.3f, 1.15f, 1.0f };
 /* A dark Material 3 card (surface container high, 12dp corners). */
 static constexpr BoxStyle s_cardStyle = { 0x2b2930, 0.94f, 0xe6e1e5, 0.9f, 1.2f, 1.0f };
 
@@ -1630,12 +1630,14 @@ static void drawStatsGraphs(SDL_Surface* surface, const SDL_Rect& area,
  * path (RemoteApp, other platforms) would need its own drawing and a way to
  * present without a new frame. */
 bool SdlWindow::setNotification([[maybe_unused]] const std::string& text,
-                                [[maybe_unused]] float fontSize, [[maybe_unused]] bool bottom)
+                                [[maybe_unused]] float fontSize, [[maybe_unused]] bool bottom,
+                                [[maybe_unused]] Uint32 color)
 {
 #if defined(_WIN32)
-	if (!_presenter || (text == _notificationText))
+	if (!_presenter || ((text == _notificationText) && (color == _notificationColor)))
 		return false;
 	_notificationText = text;
+	_notificationColor = color;
 	SDL_Surface* surface = nullptr;
 	if (!text.empty())
 	{
@@ -1646,8 +1648,10 @@ bool SdlWindow::setNotification([[maybe_unused]] const std::string& text,
 			lines.push_back(text.substr(at, nl - at));
 			at = nl + 1;
 		}
+		auto style = s_snackbarStyle;
+		style.surface = color;
 		surface = renderTextBox(lines, L"Segoe UI", fontSize, SDL_GetWindowDisplayScale(_window),
-		                        0.0f, 16.0f, s_snackbarStyle);
+		                        0.0f, 16.0f, style);
 	}
 
 	std::unique_lock lock(_notificationLock);

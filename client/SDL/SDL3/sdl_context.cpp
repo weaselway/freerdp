@@ -3308,14 +3308,14 @@ bool SdlContext::setGrabKeyboard(bool enter)
 	return true;
 }
 
-void SdlContext::notify(const std::string& text, Uint32 hideAfterMs)
+void SdlContext::notify(const std::string& text, Uint32 hideAfterMs, Uint32 color)
 {
 	_notifying = !text.empty();
 	const bool hint = !_notifying && !_hint.empty();
 	bool changed = false;
 	for (auto& window : _windows)
 		changed |= hint ? window.second.setNotification(_hint, 12.0f, true)
-		                : window.second.setNotification(text);
+		                : window.second.setNotification(text, 15.0f, false, color);
 	notified(changed, hideAfterMs);
 }
 
@@ -3377,10 +3377,13 @@ void SdlContext::notifyUploadPath(int path)
 
 	using Path = SdlD3D11Presenter::UploadPath;
 	const char* text = nullptr;
+	/* Dark green for frames that stay on one GPU, dark yellow for copies. */
+	Uint32 color = 0x6b5500;
 	switch (static_cast<Path>(path))
 	{
 		case Path::vail:
 			text = "GPU sharing: zero copy over VAIL";
+			color = 0x1e5c2b;
 			break;
 		case Path::vailCrossAdapter:
 			text = "GPU sharing over VAIL,\ncopied from the other GPU through system memory";
@@ -3397,7 +3400,7 @@ void SdlContext::notifyUploadPath(int path)
 	if (!text)
 		return;
 	WLog_Print(getWLog(), WLOG_INFO, "frames: %s", text);
-	notify(text, 4000);
+	notify(text, 4000, color);
 #else
 	WINPR_UNUSED(path);
 #endif
