@@ -38,9 +38,8 @@
     in
     {
       # The Windows client, sdl-freerdp.exe with SDL3.dll and SDL3_ttf.dll next
-      # to it and the VAIL broker weaselway-vail.exe, as a package. Built by
-      # build-freerdp.sh itself, so the cmake flags and the dependency pins stay
-      # in one place: the SDL3, SDL3_ttf and OpenSSL archives it would download
+      # to it, as a package. Built by build-freerdp.sh itself, so the cmake
+      # flags and the dependency pins stay in one place: the SDL3, SDL3_ttf and OpenSSL archives it would download
       # are fetched here instead, at the versions and hashes read out of the
       # script, and unpacked where it looks for them.
       packages = forAllSystems (
@@ -63,17 +62,6 @@
             sha256 = pin "OPENSSL_SHA256";
           };
 
-          # weaselway-vail.msi's version, from the commit's date, so that a
-          # later build upgrades an earlier one: YY.MM.minute-of-the-month
-          # (an MSI version allows 255.255.65535). A tree without a date gets
-          # 0.0.0, which anything else upgrades.
-          msiVersion =
-            let
-              date = self.lastModifiedDate or "";
-              num = start: pkgs.lib.toIntBase10 (builtins.substring start 2 date);
-              minuteOfMonth = ((num 6 - 1) * 24 + num 8) * 60 + num 10;
-            in
-            if date == "" then "0.0.0" else "${toString (num 2)}.${toString (num 4)}.${toString minuteOfMonth}";
         in
         rec {
           sdl-freerdp = pkgsCross.stdenv.mkDerivation {
@@ -87,11 +75,6 @@
               pkgs.ninja
               pkgs.pkg-config
               pkgs.zstd
-              # wixl, for weaselway-vail.msi. shortcut: without its tests,
-              # whose msibuild cases fail with libgsf 1.14.60 (so no binary
-              # cache has it); wixl's MSIs install fine. Drop the override
-              # once nixpkgs' msitools passes again.
-              (pkgs.msitools.overrideAttrs { doCheck = false; })
             ];
 
             # build-freerdp.sh runs cmake itself.
@@ -116,12 +99,8 @@
             installPhase = ''
               runHook preInstall
               # Executable, or WSL interop will not run it from the store.
-              install -Dm755 -t $out/bin build/sdl-freerdp.exe build/weaselway-vail.exe
+              install -Dm755 -t $out/bin build/sdl-freerdp.exe
               install -Dm644 -t $out/bin build/SDL3.dll build/SDL3_ttf.dll
-              # The MSI installs an empty log, see weaselway-vail.wxs.
-              : > build/weaselway-vail.log
-              wixl -a x64 --ext ui -D Version=${msiVersion} -D Bin=build \
-                -o $out/bin/weaselway-vail.msi client/SDL/SDL3/weaselway-vail.wxs
               runHook postInstall
             '';
           };
