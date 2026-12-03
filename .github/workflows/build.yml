@@ -34,5 +34,4 @@ jobs:
           path: |
             result/bin/sdl-freerdp.exe
             result/bin/*.dll
-            result/bin/weaselway-vail.msi
           if-no-files-found: error
