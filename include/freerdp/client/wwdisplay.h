@@ -49,11 +49,15 @@ extern "C"
 	typedef UINT (*pcWwDisplaySendVailAck)(WwDisplayClientContext* context, UINT16 monitor,
 	                                       UINT64 presentId, UINT32 status);
 
-	/* Set by the client: WWDISPLAY_PDU_VAIL_BUFFER and _PRESENT, on the
+	/* Sends WWDISPLAY_PDU_VAIL_BUFFER if the server has the channel open. */
+	typedef UINT (*pcWwDisplaySendVailBuffer)(WwDisplayClientContext* context, UINT16 monitor,
+	                                          UINT32 generation, UINT32 index, UINT64 token);
+
+	/* Set by the client: WWDISPLAY_PDU_VAIL_TARGET and _PRESENT, on the
 	 * channel's thread. */
-	typedef void (*pcWwDisplayVailBuffer)(WwDisplayClientContext* context, UINT16 monitor,
-	                                      UINT64 bufferId, UINT64 handle, UINT32 width,
-	                                      UINT32 height, UINT32 format);
+	typedef void (*pcWwDisplayVailTarget)(WwDisplayClientContext* context, UINT16 monitor,
+	                                      UINT32 generation, UINT32 width, UINT32 height,
+	                                      UINT32 format, UINT32 luidLow, INT32 luidHigh);
 	typedef void (*pcWwDisplayVailPresent)(WwDisplayClientContext* context, UINT16 monitor,
 	                                       UINT64 presentId, UINT64 bufferId, INT32 x, INT32 y,
 	                                       INT32 width, INT32 height);
@@ -68,7 +72,8 @@ extern "C"
 		pcWwDisplayInhibit Inhibit;
 		pcWwDisplaySetVail SetVail;
 		pcWwDisplaySendVailAck SendVailAck;
-		pcWwDisplayVailBuffer VailBuffer;
+		pcWwDisplaySendVailBuffer SendVailBuffer;
+		pcWwDisplayVailTarget VailTarget;
 		pcWwDisplayVailPresent VailPresent;
 	};
 

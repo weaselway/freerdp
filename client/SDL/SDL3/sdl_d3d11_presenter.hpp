@@ -75,14 +75,14 @@ class SdlD3D11Presenter
 		cpu,              /* by the CPU, from a surface without a section */
 		sectionCpu,       /* by the CPU, from a shared memory section */
 		section,          /* by the GPU, straight from the section */
-		vail,             /* by the GPU, from the guest's own buffer */
-		vailCrossAdapter, /* the same, through system memory from another adapter */
+		vail,             /* not at all: drawn from the texture the guest drew into */
+		vailCrossAdapter, /* by the GPU, through system memory from another adapter */
 	};
 
 	/* What an upload did, for the stats overlay. */
 	struct UploadInfo
 	{
-		Uint64 bytes = 0; /* copied */
+		Uint64 bytes = 0; /* copied, or changed in a VAIL texture */
 		UploadPath path = UploadPath::cpu;
 	};
 
@@ -107,12 +107,16 @@ class SdlD3D11Presenter
 	[[nodiscard]] bool upload(SDL_Surface* surface, const std::vector<SDL_Rect>& rects,
 	                          UploadInfo* info = nullptr);
 
-	/* Copy rects (empty = everything) out of a GPU buffer of the WSL guest's,
-	 * a Direct3D 12 resource behind the NT handle, which stays the caller's.
-	 * The resource is opened once per id and kept until dropShared(). Like a
-	 * zero copy, the copy may still be reading it when this returns. Needs
-	 * zero copy on and the buffer on the same adapter. */
-	[[nodiscard]] bool uploadShared(void* handle, Uint64 id, const std::vector<SDL_Rect>& rects,
+	/* VAIL: a w x h BGRA texture for the WSL guest to draw into, on the
+	 * adapter with that LUID, kept as id until dropShared(). Returns an NT
+	 * handle to it, which the caller closes; nullptr if zero copy is off or
+	 * it cannot be made. */
+	[[nodiscard]] void* createShared(Uint64 id, int w, int h, Uint32 luidLow, Sint32 luidHigh);
+	/* Show texture id, whose rects (empty = everything) changed. One on our
+	 * adapter is drawn from as it is, one on another is copied. Either way
+	 * copyPending() is true until the texture shown before is no longer
+	 * read. */
+	[[nodiscard]] bool uploadShared(Uint64 id, const std::vector<SDL_Rect>& rects,
 	                                UploadInfo* info = nullptr);
 	void dropShared(Uint64 id);
 

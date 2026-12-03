@@ -1,6 +1,6 @@
 /**
  * FreeRDP: A Remote Desktop Protocol Implementation
- * The viewer's side of weaselway-vail.exe, see WEASELWAY.md
+ * Sharing textures with the WSL VM over VAIL, see WEASELWAY.md
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,9 +17,12 @@
 
 #include "sdl_win32_vail.hpp"
 
-#include <mutex>
+#include <cwchar>
+#include <string>
 
 #include <windows.h>
+#include <tlhelp32.h>
+#include <winternl.h>
 
 #include <freerdp/log.h>
 
@@ -27,88 +30,116 @@
 
 namespace
 {
-	/* weaselway-vail.c's protocol. */
-	constexpr UINT32 vailPing = 1;
-	constexpr UINT32 vailClaim = 2;
-
-	struct Request
+	/* D3DKMT_DUPLICATEHANDLE, which the SDK headers do not declare: copies a
+	 * shared resource's NT handle into the VM with that GUID, which gets the
+	 * resource as a message naming OutHandle. Flags 1 keeps the access. */
+	struct DuplicateArgs
 	{
-		UINT32 op;
-		UINT32 reserved;
-		UINT64 handle;
+		HANDLE object;
+		GUID vm;
+		HANDLE targetProcess;
+		HANDLE out;
+		UINT desiredAccess;
+		UINT flags;
 	};
+	static_assert(sizeof(DuplicateArgs) == 0x30);
 
-	struct Response
+	using PfnDuplicateHandle = NTSTATUS(WINAPI*)(DuplicateArgs*);
+	using PfnQueryInformationProcess = NTSTATUS(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+	constexpr ULONG processCommandLineInformation = 60;
+
+	bool parseGuid(const wchar_t* s, GUID& guid)
 	{
-		UINT32 status;
-		UINT32 registered;
-		UINT64 handle;
-	};
+		unsigned long d1 = 0;
+		unsigned d2 = 0;
+		unsigned d3 = 0;
+		unsigned b[8] = {};
+		if (swscanf(s, L"%8lx-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x", &d1, &d2, &d3, &b[0], &b[1],
+		            &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) != 11)
+			return false;
+		guid.Data1 = d1;
+		guid.Data2 = static_cast<USHORT>(d2);
+		guid.Data3 = static_cast<USHORT>(d3);
+		for (size_t i = 0; i < 8; i++)
+			guid.Data4[i] = static_cast<BYTE>(b[i]);
+		return true;
+	}
 
-	std::mutex lock;
-	/* Open for the life of the process: the service closes what nobody
-	 * claimed once no viewer is connected. */
-	HANDLE pipe = INVALID_HANDLE_VALUE;
-	bool tried = false;
-	bool registered = false;
-
-	/* Under lock. */
-	bool transact(const Request& request, Response& response)
+	/* WSL runs one VM for all distributions. Each wslhost.exe of the user's
+	 * gets its GUID on the command line, which a process of the same user
+	 * may read. Looked up on every share, as the VM changes with each
+	 * wsl --shutdown. */
+	bool findVm(GUID& vm)
 	{
-		DWORD read = 0;
-		return TransactNamedPipe(pipe, const_cast<Request*>(&request), sizeof(request), &response,
-		                         sizeof(response), &read, nullptr) &&
-		       (read == sizeof(response));
+		auto query = reinterpret_cast<PfnQueryInformationProcess>(reinterpret_cast<void*>(
+		    GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess")));
+		if (!query)
+			return false;
+		HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+		if (snapshot == INVALID_HANDLE_VALUE)
+			return false;
+
+		bool found = false;
+		PROCESSENTRY32W entry = {};
+		entry.dwSize = sizeof(entry);
+		for (BOOL more = Process32FirstW(snapshot, &entry); more && !found;
+		     more = Process32NextW(snapshot, &entry))
+		{
+			if (_wcsicmp(entry.szExeFile, L"wslhost.exe") != 0)
+				continue;
+			HANDLE process =
+			    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+			if (!process)
+				continue;
+			alignas(UNICODE_STRING) BYTE buffer[8192] = {};
+			ULONG length = 0;
+			if (query(process, processCommandLineInformation, buffer, sizeof(buffer), &length) == 0)
+			{
+				const auto* line = reinterpret_cast<const UNICODE_STRING*>(buffer);
+				const std::wstring command(line->Buffer, line->Length / sizeof(wchar_t));
+				const auto at = command.find(L"--vm-id {");
+				found = (at != std::wstring::npos) && parseGuid(command.c_str() + at + 9, vm);
+			}
+			CloseHandle(process);
+		}
+		CloseHandle(snapshot);
+		return found;
 	}
 } // namespace
 
-bool sdl_win32_vail_connect()
+bool sdl_win32_vail_available()
 {
-	std::scoped_lock guard(lock);
-	if (tried)
-		return registered;
-	tried = true;
-
-	pipe = CreateFileW(L"\\\\.\\pipe\\weaselway-vail", GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-	                   OPEN_EXISTING, 0, nullptr);
-	if (pipe == INVALID_HANDLE_VALUE)
+	GUID vm = {};
+	if (!findVm(vm))
 	{
-		WLog_INFO(TAG, "no weaselway-vail service (error %lu), frames come through gfxredir",
-		          GetLastError());
+		WLog_INFO(TAG, "no WSL VM found, frames come through gfxredir");
 		return false;
 	}
-	DWORD mode = PIPE_READMODE_MESSAGE;
-	Response response = {};
-	if (!SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr) ||
-	    !transact({ vailPing, 0, 0 }, response))
-	{
-		WLog_WARN(TAG, "the service does not answer (error %lu)", GetLastError());
-		return false;
-	}
-	registered = (response.registered != 0);
-	WLog_INFO(TAG, "%s",
-	          registered ? "the service is registered with the WSL VM"
-	                     : "the service cannot register with the WSL VM, see its log");
-	return registered;
+	return true;
 }
 
-void* sdl_win32_vail_claim(uint64_t handle)
+uint64_t sdl_win32_vail_share(void* handle)
 {
-	std::scoped_lock guard(lock);
-	Response response = {};
-	if (!registered || !transact({ vailClaim, 0, handle }, response))
+	auto duplicate = reinterpret_cast<PfnDuplicateHandle>(reinterpret_cast<void*>(
+	    GetProcAddress(LoadLibraryW(L"gdi32.dll"), "D3DKMTDuplicateHandle")));
+	if (!duplicate)
 	{
-		WLog_WARN(TAG, "claiming 0x%llx: the service does not answer (error %lu)",
-		          static_cast<unsigned long long>(handle), GetLastError());
-		return nullptr;
+		WLog_WARN(TAG, "Windows has no D3DKMTDuplicateHandle");
+		return 0;
 	}
-	if (response.status != 0)
+	DuplicateArgs args = {};
+	args.object = static_cast<HANDLE>(handle);
+	args.flags = 1;
+	if (!findVm(args.vm))
 	{
-		WLog_WARN(TAG, "claiming 0x%llx failed: error %u", static_cast<unsigned long long>(handle),
-		          response.status);
-		return nullptr;
+		WLog_WARN(TAG, "no WSL VM to share a texture with");
+		return 0;
 	}
-	WLog_DBG(TAG, "claimed 0x%llx as 0x%llx", static_cast<unsigned long long>(handle),
-	         static_cast<unsigned long long>(response.handle));
-	return reinterpret_cast<void*>(static_cast<uintptr_t>(response.handle));
+	const auto status = duplicate(&args);
+	if (status != 0)
+	{
+		WLog_WARN(TAG, "D3DKMTDuplicateHandle failed: 0x%08lx", static_cast<unsigned long>(status));
+		return 0;
+	}
+	return reinterpret_cast<uintptr_t>(args.out);
 }

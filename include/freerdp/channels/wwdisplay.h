@@ -47,26 +47,34 @@
  * opens if not 0, and on every change. The client holds them for as long as
  * the channel is open.
  *
- * Zero copy over VAIL (WEASELWAY.md): with weaselway-vail.exe running, the
- * server can hand the client the compositor's GPU buffers instead of
- * gfxredir's shared memory.
+ * Zero copy over VAIL (WEASELWAY.md): the client makes two GPU textures per
+ * monitor, shares them with the VM, and the server draws the frames into
+ * them instead of into gfxredir's shared memory.
  *
  * WWDISPLAY_PDU_VAIL_CAPS, monitor 0: UINT32 flags, WWDISPLAY_VAIL_ACTIVE
- * when the client takes VAIL frames. Sent when the channel opens if not 0.
+ * when the client can make textures and share them with the VM
+ * (D3DKMTDuplicateHandle). Sent when the channel opens if not 0.
  *
- * WWDISPLAY_PDU_VAIL_BUFFER, from the server: UINT64 bufferId, UINT64
- * handle, UINT32 width, UINT32 height, UINT32 DRM fourcc. A buffer of the
- * monitor's, shared with weaselway-vail.exe, which hands the handle over.
- * Handle 0 retires the buffer.
+ * WWDISPLAY_PDU_VAIL_TARGET, from the server: UINT32 generation, UINT32
+ * width, UINT32 height, UINT32 DRM fourcc, UINT32 LUID low part, INT32 LUID
+ * high part. Make two textures of that size and format on that adapter for
+ * the monitor and send them back with WWDISPLAY_PDU_VAIL_BUFFER. They
+ * replace those of every earlier generation.
+ *
+ * WWDISPLAY_PDU_VAIL_BUFFER: UINT32 generation, UINT32 index, UINT64 token.
+ * Texture @index (0 or 1) of that VAIL_TARGET, shared with the VM as @token.
+ * Token 0: it could not be made or shared.
  *
  * WWDISPLAY_PDU_VAIL_PRESENT, from the server: UINT64 presentId, UINT64
- * bufferId, INT32 x, y, width, height. Show that part of the buffer. The ids
- * are gfxredir's: whichever of the two came last is newer.
+ * bufferId (generation << 8 | index), INT32 x, y, width, height. Show that
+ * texture, whose part x, y, width, height changed. The ids are gfxredir's:
+ * whichever of the two came last is newer. One is in flight at a time per
+ * monitor.
  *
- * WWDISPLAY_PDU_VAIL_ACK: UINT64 presentId, UINT32 status. The client has
- * copied that present and every one before it out of its buffer, which the
- * compositor may draw into again from then on. A status other than 0: it
- * could not, and the server goes back to gfxredir.
+ * WWDISPLAY_PDU_VAIL_ACK: UINT64 presentId, UINT32 status. The client shows
+ * that present's texture now and reads the monitor's other one no more, so
+ * the server may draw into it. A status other than 0: it could not, and the
+ * server goes back to gfxredir.
  */
 #define WWDISPLAY_CHANNEL_NAME "wwdisplay"
 #define WWDISPLAY_DVC_CHANNEL_NAME "Weaselway::Display"
@@ -75,9 +83,10 @@
 #define WWDISPLAY_PDU_PRESENT_TIMING 2
 #define WWDISPLAY_PDU_INHIBIT 3
 #define WWDISPLAY_PDU_VAIL_CAPS 4
-#define WWDISPLAY_PDU_VAIL_BUFFER 5
+#define WWDISPLAY_PDU_VAIL_TARGET 5
 #define WWDISPLAY_PDU_VAIL_PRESENT 6
 #define WWDISPLAY_PDU_VAIL_ACK 7
+#define WWDISPLAY_PDU_VAIL_BUFFER 8
 
 #define WWDISPLAY_INHIBIT_SYSTEM 0x1
 #define WWDISPLAY_INHIBIT_DISPLAY 0x2

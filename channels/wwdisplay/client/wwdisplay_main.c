@@ -94,21 +94,23 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 	const UINT16 type = Stream_Get_UINT16(data);
 	const UINT16 monitor = Stream_Get_UINT16(data);
 
-	if (type == WWDISPLAY_PDU_VAIL_BUFFER)
+	if (type == WWDISPLAY_PDU_VAIL_TARGET)
 	{
-		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 28))
+		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 24))
 			return ERROR_INVALID_DATA;
-		const UINT64 bufferId = Stream_Get_UINT64(data);
-		const UINT64 handle = Stream_Get_UINT64(data);
+		const UINT32 generation = Stream_Get_UINT32(data);
 		const UINT32 width = Stream_Get_UINT32(data);
 		const UINT32 height = Stream_Get_UINT32(data);
 		const UINT32 format = Stream_Get_UINT32(data);
+		const UINT32 luidLow = Stream_Get_UINT32(data);
+		const INT32 luidHigh = Stream_Get_INT32(data);
 		WLog_Print(ww->base.log, WLOG_DEBUG,
-		           "monitor %" PRIu16 ": VAIL buffer %" PRIu64 " handle 0x%" PRIx64, monitor,
-		           bufferId, handle);
-		if (ww->context->VailBuffer)
-			ww->context->VailBuffer(ww->context, monitor, bufferId, handle, width, height,
-			                        format);
+		           "monitor %" PRIu16 ": VAIL target %" PRIu32 ", %" PRIu32 "x%" PRIu32
+		           " on %08" PRIx32 ":%08" PRIx32,
+		           monitor, generation, width, height, (UINT32)luidHigh, luidLow);
+		if (ww->context->VailTarget)
+			ww->context->VailTarget(ww->context, monitor, generation, width, height, format,
+			                        luidLow, luidHigh);
 		return CHANNEL_RC_OK;
 	}
 	if (type == WWDISPLAY_PDU_VAIL_PRESENT)
@@ -257,6 +259,30 @@ static UINT wwdisplay_send_vail_ack(WwDisplayClientContext* context, UINT16 moni
 	return rc;
 }
 
+static UINT wwdisplay_send_vail_buffer(WwDisplayClientContext* context, UINT16 monitor,
+                                       UINT32 generation, UINT32 index, UINT64 token)
+{
+	WINPR_ASSERT(context);
+	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	WINPR_ASSERT(ww);
+
+	BYTE pdu[20];
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
+	Stream_Write_UINT16(s, WWDISPLAY_PDU_VAIL_BUFFER);
+	Stream_Write_UINT16(s, monitor);
+	Stream_Write_UINT32(s, generation);
+	Stream_Write_UINT32(s, index);
+	Stream_Write_UINT64(s, token);
+
+	UINT rc = CHANNEL_RC_OK;
+	EnterCriticalSection(&ww->lock);
+	if (ww->channel)
+		rc = ww->channel->Write(ww->channel, sizeof(pdu), pdu, nullptr);
+	LeaveCriticalSection(&ww->lock);
+	return rc;
+}
+
 static UINT wwdisplay_plugin_initialize(GENERIC_DYNVC_PLUGIN* base,
                                         WINPR_ATTR_UNUSED rdpContext* rcontext,
                                         WINPR_ATTR_UNUSED rdpSettings* settings)
@@ -280,6 +306,7 @@ static UINT wwdisplay_plugin_initialize(GENERIC_DYNVC_PLUGIN* base,
 	context->SendPresentTiming = wwdisplay_send_present_timing;
 	context->SetVail = wwdisplay_set_vail;
 	context->SendVailAck = wwdisplay_send_vail_ack;
+	context->SendVailBuffer = wwdisplay_send_vail_buffer;
 	ww->base.iface.pInterface = ww->context = context;
 	return CHANNEL_RC_OK;
 }

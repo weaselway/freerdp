@@ -226,21 +226,6 @@ namespace
 		return clipped;
 	}
 
-	/* On an Intel HD 630, about every second open of a valid VAIL handle
-	 * fails with E_NOINTERFACE and the next one succeeds. */
-	HRESULT openHandle(ID3D12Device* device, HANDLE handle, ComPtr<ID3D12Resource>& resource,
-	                   int& attempts)
-	{
-		HRESULT hr = E_NOINTERFACE;
-		attempts = 0;
-		while ((hr == E_NOINTERFACE) && (attempts < 16))
-		{
-			hr = device->OpenSharedHandle(handle, IID_PPV_ARGS(resource.put()));
-			attempts++;
-		}
-		return hr;
-	}
-
 	Uint64 rectBytes(const std::vector<SDL_Rect>& rects)
 	{
 		Uint64 bytes = 0;
@@ -389,14 +374,19 @@ struct SdlD3D11Presenter::Impl
 	};
 	std::vector<std::unique_ptr<Remote>> remotes;
 	bool remotesListed = false;
-	/* The guest's buffers, opened by uploadShared(), by id; remote is set
-	 * for one on another adapter. */
+	/* The textures the guest draws into, made by createShared(), by id.
+	 * One on our adapter is drawn from directly, through texture and view;
+	 * one on another adapter (remote set) is copied into frame. */
 	struct Shared
 	{
 		ComPtr<ID3D12Resource> resource;
 		Remote* remote = nullptr;
+		ComPtr<ID3D11Texture2D> texture;
+		ComPtr<ID3D11ShaderResourceView> view;
 	};
 	std::map<Uint64, Shared> shared;
+	/* The entry draw() samples instead of frame, the same size and format. */
+	Shared* shown = nullptr;
 
 	~Impl()
 	{
@@ -422,13 +412,17 @@ struct SdlD3D11Presenter::Impl
 	bool copyFromBuffer(ID3D12Resource* buffer, Uint64 offset, int pitch,
 	                    const std::vector<SDL_Rect>& rects, ID3D12Fence* waitFence,
 	                    UINT64 waitValue);
-	bool openShared(HANDLE handle, Uint64 id, Shared& entry);
+	HANDLE createShared(Shared& entry, UINT w, UINT h, LUID luid);
+	/* Back to drawing frame, with the shown texture's pixels if keep. */
+	void unshow(bool keep);
 	void listRemotes();
 	bool prepareRemote(Remote& remote, UINT w, UINT h);
 	bool copyFromShared(const Shared& entry, const std::vector<SDL_Rect>& rects);
 	/* Around the CopyTextureRegion calls into frame12 on list. */
 	bool beginCopy();
 	bool endCopy(ID3D12Fence* waitFence = nullptr, UINT64 waitValue = 0);
+	/* Sets fenceEvent once fenceValue is reached. */
+	bool trackCopy();
 };
 
 bool SdlD3D11Presenter::Impl::initZeroCopy(IDXGIAdapter* adapter)
@@ -502,6 +496,7 @@ void SdlD3D11Presenter::Impl::releaseZeroCopy()
 	poolHeap.reset();
 	poolSection = nullptr;
 	poolSerial = 0;
+	shown = nullptr;
 	shared.clear();
 	remotes.clear();
 	remotesListed = false;
@@ -594,37 +589,82 @@ bool SdlD3D11Presenter::Impl::copyFromBuffer(ID3D12Resource* buffer, Uint64 offs
 	return endCopy(waitFence, waitValue);
 }
 
-bool SdlD3D11Presenter::Impl::openShared(HANDLE handle, Uint64 id, Shared& entry)
+HANDLE SdlD3D11Presenter::Impl::createShared(Shared& entry, UINT w, UINT h, LUID luid)
 {
-	int attempts = 0;
-	auto hr = openHandle(d12.get(), handle, entry.resource, attempts);
-	/* The buffer is on another adapter. */
-	if (hr == E_INVALIDARG)
+	const auto same = [&luid](LUID other)
+	{ return (other.LowPart == luid.LowPart) && (other.HighPart == luid.HighPart); };
+	ID3D12Device* target = d12.get();
+	if (!same(d12->GetAdapterLuid()))
 	{
 		if (!remotesListed)
 			listRemotes();
+		target = nullptr;
 		for (auto& remote : remotes)
 		{
-			hr = openHandle(remote->device.get(), handle, entry.resource, attempts);
-			if (SUCCEEDED(hr))
+			if (same(remote->device->GetAdapterLuid()))
 			{
 				entry.remote = remote.get();
+				target = remote->device.get();
 				break;
 			}
 		}
+		if (!target)
+		{
+			SDL_LogWarn(SDL_LOG_CATEGORY_RENDER,
+			            "d3d11 presenter: no adapter with LUID %08lx:%08lx for VAIL",
+			            static_cast<unsigned long>(luid.HighPart),
+			            static_cast<unsigned long>(luid.LowPart));
+			return nullptr;
+		}
+		SDL_LogInfo(SDL_LOG_CATEGORY_RENDER,
+		            "d3d11 presenter: the guest draws on another adapter, its frames are "
+		            "copied through system memory");
 	}
-	if (failed(hr, "OpenSharedHandle (guest buffer)"))
-		return false;
-	if (attempts > 1)
-		SDL_LogInfo(SDL_LOG_CATEGORY_RENDER,
-		            "d3d11 presenter: guest buffer %llu opened after %d tries",
-		            static_cast<unsigned long long>(id), attempts);
+
+	/* Like the textures the guest imports for itself: shared, and drawn
+	 * into by its GPU while ours reads them. */
+	D3D12_HEAP_PROPERTIES heap = {};
+	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+	D3D12_RESOURCE_DESC desc = {};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	desc.Width = w;
+	desc.Height = h;
+	desc.DepthOrArraySize = 1;
+	desc.MipLevels = 1;
+	desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	desc.SampleDesc.Count = 1;
+	desc.Flags =
+	    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+	HANDLE handle = nullptr;
+	if (failed(target->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc,
+	                                           D3D12_RESOURCE_STATE_COMMON, nullptr,
+	                                           IID_PPV_ARGS(entry.resource.put())),
+	           "CreateCommittedResource (VAIL)") ||
+	    failed(target->CreateSharedHandle(entry.resource.get(), nullptr, GENERIC_ALL, nullptr,
+	                                      &handle),
+	           "CreateSharedHandle (VAIL)"))
+		return nullptr;
 	if (entry.remote)
-		SDL_LogInfo(SDL_LOG_CATEGORY_RENDER,
-		            "d3d11 presenter: guest buffer %llu is on another adapter, copied "
-		            "through system memory",
-		            static_cast<unsigned long long>(id));
-	return true;
+		return handle;
+
+	ComPtr<ID3D11Device1> device1;
+	if (failed(device->QueryInterface(IID_PPV_ARGS(device1.put())), "ID3D11Device1") ||
+	    failed(device1->OpenSharedResource1(handle, IID_PPV_ARGS(entry.texture.put())),
+	           "OpenSharedResource1 (VAIL)") ||
+	    failed(device->CreateShaderResourceView(entry.texture.get(), nullptr, entry.view.put()),
+	           "CreateShaderResourceView (VAIL)"))
+	{
+		CloseHandle(handle);
+		return nullptr;
+	}
+	return handle;
+}
+
+void SdlD3D11Presenter::Impl::unshow(bool keep)
+{
+	if (shown && keep)
+		context->CopyResource(frame.get(), shown->texture.get());
+	shown = nullptr;
 }
 
 /* A device on each other hardware adapter, to open guest buffers on. */
@@ -865,13 +905,18 @@ bool SdlD3D11Presenter::Impl::endCopy(ID3D12Fence* waitFence, UINT64 waitValue)
 	context4->Wait(fence11.get(), fenceValue);
 
 	slotValue[(slotNext + allocatorCount - 1) % allocatorCount] = fenceValue;
+	return trackCopy();
+}
+
+bool SdlD3D11Presenter::Impl::trackCopy()
+{
 	copyValue = fenceValue;
 
 	/* The caller must not ack the buffer to the server before this fires:
 	 * the server may write it again from then on. Reset first, it may still
 	 * be set from a copy nobody waited for. */
 	(void)ResetEvent(fenceEvent);
-	hr = fence->SetEventOnCompletion(copyValue, fenceEvent);
+	const auto hr = fence->SetEventOnCompletion(copyValue, fenceEvent);
 	if (FAILED(hr))
 	{
 		disableZeroCopy(hr, "SetEventOnCompletion");
@@ -1142,6 +1187,7 @@ bool SdlD3D11Presenter::Impl::ensureFrame(int w, int h, DXGI_FORMAT format, bool
 		return true;
 
 	waitCopies();
+	unshow(false);
 	frame12.reset();
 	frameView.reset();
 	frame.reset();
@@ -1253,6 +1299,7 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 		return false;
 	}
 
+	_impl->unshow(true);
 	const auto clipped = clipRects(rects, surface->w, surface->h, recreated);
 	if (clipped.empty())
 		return true;
@@ -1338,7 +1385,28 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 	return true;
 }
 
-bool SdlD3D11Presenter::uploadShared(void* handle, Uint64 id, const std::vector<SDL_Rect>& rects,
+void* SdlD3D11Presenter::createShared(Uint64 id, int w, int h, Uint32 luidLow, Sint32 luidHigh)
+{
+	if (_impl->lost && !_impl->recover())
+		return nullptr;
+	if (!_impl->zeroCopy || (w <= 0) || (h <= 0))
+	{
+		SDL_LogWarn(SDL_LOG_CATEGORY_RENDER,
+		            "d3d11 presenter: no shared %dx%d texture (zero copy %s)", w, h,
+		            _impl->zeroCopy ? "on" : "off");
+		return nullptr;
+	}
+
+	dropShared(id);
+	auto& entry = _impl->shared[id];
+	auto handle = _impl->createShared(entry, static_cast<UINT>(w), static_cast<UINT>(h),
+	                                  LUID{ luidLow, luidHigh });
+	if (!handle)
+		_impl->shared.erase(id);
+	return handle;
+}
+
+bool SdlD3D11Presenter::uploadShared(Uint64 id, const std::vector<SDL_Rect>& rects,
                                      UploadInfo* info)
 {
 	if (_impl->lost && !_impl->recover())
@@ -1346,22 +1414,13 @@ bool SdlD3D11Presenter::uploadShared(void* handle, Uint64 id, const std::vector<
 	if (!_impl->zeroCopy)
 		return false;
 
-	auto& entry = _impl->shared[id];
-	if (!entry.resource && !_impl->openShared(static_cast<HANDLE>(handle), id, entry))
-	{
-		_impl->shared.erase(id);
+	/* Gone with a lost device. */
+	const auto it = _impl->shared.find(id);
+	if (it == _impl->shared.end())
 		return false;
-	}
-
+	auto& entry = it->second;
 	const auto desc = entry.resource->GetDesc();
 	const auto format = sharedFormat(desc.Format);
-	if ((format == DXGI_FORMAT_UNKNOWN) || (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D))
-	{
-		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "d3d11 presenter: guest buffer of format %d",
-		             static_cast<int>(desc.Format));
-		return false;
-	}
-
 	const auto w = static_cast<int>(desc.Width);
 	const auto h = static_cast<int>(desc.Height);
 	bool recreated = false;
@@ -1377,8 +1436,22 @@ bool SdlD3D11Presenter::uploadShared(void* handle, Uint64 id, const std::vector<
 	const auto clipped = clipRects(rects, w, h, recreated);
 	if (clipped.empty())
 		return true;
-	if (!_impl->copyFromShared(entry, clipped))
-		return false;
+	if (entry.view)
+	{
+		/* Drawn from directly. Once the draws queued so far are done, the
+		 * other texture is no longer read. */
+		_impl->shown = &entry;
+		_impl->context4->Signal(_impl->fence11.get(), ++_impl->fenceValue);
+		_impl->context->Flush();
+		if (!_impl->trackCopy())
+			return false;
+	}
+	else
+	{
+		_impl->unshow(true);
+		if (!_impl->copyFromShared(entry, clipped))
+			return false;
+	}
 	if (info)
 		*info = { rectBytes(clipped),
 			      entry.remote ? UploadPath::vailCrossAdapter : UploadPath::vail };
@@ -1387,10 +1460,14 @@ bool SdlD3D11Presenter::uploadShared(void* handle, Uint64 id, const std::vector<
 
 void SdlD3D11Presenter::dropShared(Uint64 id)
 {
+	const auto it = _impl->shared.find(id);
+	if (it == _impl->shared.end())
+		return;
+	if (_impl->shown == &it->second)
+		_impl->unshow(true);
 	/* The copies may still read it. */
-	if (_impl->shared.count(id) != 0)
-		_impl->waitCopies();
-	_impl->shared.erase(id);
+	_impl->waitCopies();
+	_impl->shared.erase(it);
 }
 
 void* SdlD3D11Presenter::waitHandle() const
@@ -1527,7 +1604,7 @@ bool SdlD3D11Presenter::draw()
 	viewport.MaxDepth = 1.0f;
 	context->RSSetViewports(1, &viewport);
 
-	auto view = _impl->frameView.get();
+	auto view = _impl->shown ? _impl->shown->view.get() : _impl->frameView.get();
 	auto sampler = _impl->sampler.get();
 	context->IASetInputLayout(nullptr);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
