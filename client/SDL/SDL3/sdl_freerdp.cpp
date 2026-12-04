@@ -662,6 +662,10 @@ int main(int argc, char* argv[])
 #if defined(_WIN32)
 	sdl::win32::release_transient_console();
 #endif
+	/* The log goes to stdout and stderr, which a pipe (ww-start-viewer's
+	 * log) would buffer until 4 KiB have piled up. */
+	(void)setvbuf(stdout, nullptr, _IONBF, 0);
+	(void)setvbuf(stderr, nullptr, _IONBF, 0);
 
 	int rc = -1;
 	RDP_CLIENT_ENTRY_POINTS clientEntryPoints = {};
