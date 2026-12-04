@@ -737,10 +737,7 @@ UINT sdlClip::ReceiveServerFormatList(CliprdrClientContext* context,
 		if (format->formatName)
 		{
 			if (strcmp(format->formatName, s_type_HtmlFormat) == 0)
-			{
-				text = TRUE;
 				html = TRUE;
-			}
 			else if (strcmp(format->formatName, s_type_FileGroupDescriptorW) == 0)
 			{
 				file = TRUE;
