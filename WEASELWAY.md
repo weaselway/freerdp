@@ -1,7 +1,7 @@
 # Building FreeRDP for weaselway (Nix)
 
 This builds the Windows SDL3 client (`sdl-freerdp.exe`) that
-`weaselway/ww-start-viewer.sh` runs. It cross-compiles with the dev shell in
+`weaselway/bin/ww-start-viewer.sh` runs. It cross-compiles with the dev shell in
 [flake.nix](flake.nix) (nixpkgs `nixos-26.05`, `pkgsCross.ucrt64`). Nothing
 is installed.
 
@@ -50,8 +50,9 @@ again, or `cmake --build build/freerdp`.
   monitor its window is on, the highest with dynamic refresh rate or VRR,
   and weaselwayd gives the virtual display that rate. weaselwayd sends the
   session's sleep and idle inhibitors back, and the client holds them as
-  Windows power requests (`client/SDL/SDL3/sdl_win32_power.cpp`). The format
-  is in `include/freerdp/channels/wwdisplay.h`.
+  Windows power requests (`client/SDL/SDL3/sdl_win32_power.cpp`). The
+  channel also carries the VAIL messages (see below). The format is in
+  `include/freerdp/channels/wwdisplay.h`.
 
 - Windows stops the cursor at the edge of the screen, so the absolute mouse
   positions never push against the barriers a compositor puts there, such
@@ -110,13 +111,18 @@ again, or `cmake --build build/freerdp`.
 
   That needs a trusted nix user; otherwise add both to `nix.conf`.
 
-## Zero copy over VAIL
+## Frames over VAIL
 
-By default weaselwayd reads every frame back from the GPU into gfxredir's
-shared memory, and the client copies it onto the GPU again. With VAIL, the
-client makes two GPU textures per window and shares them with the WSL VM.
-weaselwayd draws each frame into one of them, and the client draws the
-window straight from that texture. Nothing is read back or copied.
+By default the client makes two GPU textures per window and shares them
+with the WSL VM over VAIL. weaselwayd draws each frame into one of them, and
+the client draws the window straight from that texture. Without VAIL,
+weaselwayd reads every frame back from the GPU into gfxredir's shared memory,
+and the client copies it onto the GPU again.
+
+At startup the client logs the path its frames take (`frames: ...`) and
+shows it in a note in each window: dark green when they stay on one GPU,
+dark yellow when they go through system memory (VAIL across adapters, or
+gfxredir).
 
 Sharing needs no service and no elevation. The client creates each texture
 as a shared Direct3D 12 resource and passes its NT handle to
@@ -171,7 +177,9 @@ through gfxredir as before.
 artifact.
 [release.yml](.github/workflows/release.yml) does the same for a tag and
 attaches `freerdp-<tag>.zip`, for running the client without the weaselway
-image, to a release. Both use weaselway.cachix.org and push what
+image, to a release. This repository has GitHub's immutable releases turned
+on, so a published tag name can never be used again; v1.6.0 is lost that
+way. Both use weaselway.cachix.org and push what
 they build to it (token in the `CACHIX_AUTH_TOKEN` secret), so the toolchain
 is not compiled on every run and the weaselway image build finds the client
 there. Pull requests from forks get no secrets and only read the cache.
