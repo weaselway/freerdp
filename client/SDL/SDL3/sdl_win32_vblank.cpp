@@ -17,7 +17,10 @@
 
 #include "sdl_win32_vblank.hpp"
 
+#include <dwmapi.h>
 #include <dxgi.h>
+
+#include <winpr/library.h>
 
 /* The output that shows @monitor, on whichever adapter drives it; it need
  * not be the one the presenter renders on. */
@@ -68,6 +71,8 @@ void SdlWin32VBlank::run()
 
 	HMONITOR monitor = nullptr;
 	IDXGIOutput* output = nullptr;
+	int64_t prev = 0;
+	unsigned early = 0;
 	while (!_stop)
 	{
 		const auto now = MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST);
@@ -80,6 +85,19 @@ void SdlWin32VBlank::run()
 			std::scoped_lock lock(_lock);
 			_last = 0;
 			_period = 0;
+			early = 0;
+		}
+
+		/* Some outputs return from WaitForVBlank at once: an Arc 140V at
+		 * 120 Hz, or any while the screen is off. DWM's timing is the next
+		 * best then, exact with one monitor. The output gets another try
+		 * every 5 s. */
+		if (early >= 8)
+		{
+			if (!dwmTiming() || ++early >= 8 + 50)
+				early = 0;
+			Sleep(100);
+			continue;
 		}
 
 		if (!output || FAILED(output->WaitForVBlank()))
@@ -91,6 +109,14 @@ void SdlWin32VBlank::run()
 		}
 		LARGE_INTEGER qpc = {};
 		(void)QueryPerformanceCounter(&qpc);
+		const bool tooSoon = (prev != 0) && (qpc.QuadPart - prev < _freq / 1000);
+		prev = qpc.QuadPart;
+		if (tooSoon)
+		{
+			early++;
+			continue;
+		}
+		early = 0;
 		vblank(qpc.QuadPart);
 	}
 	if (output)
@@ -120,6 +146,26 @@ void SdlWin32VBlank::vblank(int64_t qpc)
 	}
 	else
 		_outliers++;
+}
+
+bool SdlWin32VBlank::dwmTiming()
+{
+	using TimingFn = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
+	static const auto timing = []
+	{
+		HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+		return dwm ? GetProcAddressAs(dwm, "DwmGetCompositionTimingInfo", TimingFn) : nullptr;
+	}();
+	DWM_TIMING_INFO info = {};
+	info.cbSize = sizeof(info);
+	if (!timing || FAILED(timing(nullptr, &info)) || (info.qpcRefreshPeriod == 0))
+		return false;
+
+	std::scoped_lock lock(_lock);
+	_last = static_cast<int64_t>(info.qpcVBlank);
+	_period = static_cast<int64_t>(info.qpcRefreshPeriod);
+	_outliers = 0;
+	return true;
 }
 
 int32_t SdlWin32VBlank::periodUs()
