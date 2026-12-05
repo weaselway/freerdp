@@ -45,12 +45,19 @@ class SdlWin32VBlank
 	[[nodiscard]] int32_t slackUs(int64_t qpc);
 	/* One refresh in microseconds; -1 if unknown. */
 	[[nodiscard]] int32_t periodUs();
+	/* The monitor's real refresh period in nanoseconds, fitted over 10 s of
+	 * vblanks, and @seq, which changes with every new fit. 0 while there is
+	 * no fit to trust, or the last is older than 30 s. */
+	[[nodiscard]] uint32_t periodNs(uint64_t* seq);
 
   private:
 	void run();
 	void vblank(int64_t qpc);
 	/* Takes the last vblank and the period from DWM; false if it has none. */
 	bool dwmTiming();
+	/* The vblank at @qpc is number @count; @dwm: counted by DWM. */
+	void fitSample(int64_t qpc, int64_t count, bool dwm);
+	void publish(uint32_t periodNs, int64_t qpc);
 
 	HWND _hwnd;
 	int64_t _freq = 0;
@@ -60,6 +67,20 @@ class SdlWin32VBlank
 	int64_t _last = 0;   /* QPC of the last vblank, 0 if unknown */
 	int64_t _period = 0; /* in QPC ticks, 0 if unknown */
 	unsigned _outliers = 0;
+
+	/* The sums of a least-squares fit of the vblank times (as @r, their
+	 * offset from @count0 * @p0 ticks after @qpc0) against their count. */
+	struct Fit
+	{
+		bool dwm = false;
+		int64_t count0 = 0, qpc0 = 0, lastCount = 0, lastQpc = 0;
+		double p0 = 0, n = 0, sx = 0, sr = 0, sxx = 0, sxr = 0, srr = 0;
+	} _fit;
+	int64_t _count = 0;    /* WaitForVBlank's vblanks */
+	bool _lastDwm = false; /* @_last came from DWM */
+	uint32_t _periodNs = 0;
+	int64_t _periodAt = 0;
+	uint64_t _periodSeq = 0;
 
 	std::thread _thread; /* last: starts in the constructor */
 };
