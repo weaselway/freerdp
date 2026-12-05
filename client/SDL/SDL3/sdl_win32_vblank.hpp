@@ -28,7 +28,8 @@ struct IDXGIOutput;
 
 /* A thread that waits for every vblank of the monitor @hwnd is on
  * (IDXGIOutput::WaitForVBlank) and follows the window to another monitor.
- * DWM's timing would be the primary monitor's only. */
+ * DWM's timing would be the primary monitor's only; it is the fallback
+ * for outputs whose WaitForVBlank returns at once. */
 class SdlWin32VBlank
 {
   public:
@@ -48,6 +49,8 @@ class SdlWin32VBlank
   private:
 	void run();
 	void vblank(int64_t qpc);
+	/* Takes the last vblank and the period from DWM; false if it has none. */
+	bool dwmTiming();
 
 	HWND _hwnd;
 	int64_t _freq = 0;
