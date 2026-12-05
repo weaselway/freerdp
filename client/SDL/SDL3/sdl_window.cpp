@@ -187,11 +187,12 @@ SdlWindow::SdlWindow(SdlWindow&& other) noexcept
       _presentSlot(other._presentSlot), _presentPendingSince(other._presentPendingSince),
       _presentPendingQpc(other._presentPendingQpc), _vblank(std::move(other._vblank)),
       _timingSlackUs(std::move(other._timingSlackUs)), _timingSince(other._timingSince),
-      _window(other._window), _renderer(other._renderer), _renderTarget(other._renderTarget),
-      _gdiTexture(other._gdiTexture), _gdiTextureW(other._gdiTextureW),
-      _gdiTextureH(other._gdiTextureH), _initialW(other._initialW), _initialH(other._initialH),
-      _displayID(other._displayID), _offset_x(other._offset_x), _offset_y(other._offset_y),
-      _monitor(other._monitor), _monitorIndex(other._monitorIndex.load()),
+      _periodSentSeq(other._periodSentSeq), _window(other._window), _renderer(other._renderer),
+      _renderTarget(other._renderTarget), _gdiTexture(other._gdiTexture),
+      _gdiTextureW(other._gdiTextureW), _gdiTextureH(other._gdiTextureH),
+      _initialW(other._initialW), _initialH(other._initialH), _displayID(other._displayID),
+      _offset_x(other._offset_x), _offset_y(other._offset_y), _monitor(other._monitor),
+      _monitorIndex(other._monitorIndex.load()),
       _notificationText(std::move(other._notificationText)),
       _notificationColor(other._notificationColor), _notification(std::move(other._notification)),
       _notificationChanged(other._notificationChanged),
@@ -1140,6 +1141,17 @@ void SdlWindow::recordPresentTiming()
 	}
 	v.clear();
 	_timingSince = now;
+
+	/* For the server's vblank to run at the monitor's real rate. */
+	uint64_t seq = 0;
+	const auto periodNs = _vblank->periodNs(&seq);
+	if ((seq != _periodSentSeq) && ww->SendVBlankPeriod)
+	{
+		const auto rc = ww->SendVBlankPeriod(ww, _monitorIndex, periodNs);
+		_periodSentSeq = seq;
+		if (s_statsLog)
+			(void)fprintf(s_statsLog, "[timing] vblank period %u ns  rc %u\n", periodNs, rc);
+	}
 #endif
 }
 

@@ -373,6 +373,7 @@ class SdlWindow
 	std::unique_ptr<SdlWin32VBlank> _vblank;
 	std::vector<Sint32> _timingSlackUs;
 	Uint64 _timingSince = 0;
+	uint64_t _periodSentSeq = 0; /* SdlWin32VBlank::periodNs()'s */
 
 	SDL_Window* _window = nullptr;
 	SDL_Renderer* _renderer = nullptr;

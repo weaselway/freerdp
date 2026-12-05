@@ -41,6 +41,12 @@
  * were ready after it. Sent about twice a second while frames arrive and the
  * client waits for vblank, so the server can move its frames in time.
  *
+ * WWDISPLAY_PDU_VBLANK_PERIOD: UINT32 nanoseconds from one vblank of the
+ * monitor to the next, fitted over some seconds of vblanks; 0 when the
+ * client has no measurement it trusts. The rate Windows reports can be off
+ * from the real one by a few hundred ppm; with this one the server's vblank
+ * keeps its phase to the monitor's. Sent with each new measurement.
+ *
  * WWDISPLAY_PDU_INHIBIT, from the server, monitor 0: UINT32 flags. What the
  * session asks Windows not to do: WWDISPLAY_INHIBIT_SYSTEM to sleep,
  * WWDISPLAY_INHIBIT_DISPLAY to turn the display off. Sent when the channel
@@ -87,6 +93,7 @@
 #define WWDISPLAY_PDU_VAIL_PRESENT 6
 #define WWDISPLAY_PDU_VAIL_ACK 7
 #define WWDISPLAY_PDU_VAIL_BUFFER 8
+#define WWDISPLAY_PDU_VBLANK_PERIOD 9
 
 #define WWDISPLAY_INHIBIT_SYSTEM 0x1
 #define WWDISPLAY_INHIBIT_DISPLAY 0x2

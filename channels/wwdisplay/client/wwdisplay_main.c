@@ -219,6 +219,28 @@ static UINT wwdisplay_send_present_timing(WwDisplayClientContext* context, UINT1
 	return rc;
 }
 
+static UINT wwdisplay_send_vblank_period(WwDisplayClientContext* context, UINT16 monitor,
+                                         UINT32 period_ns)
+{
+	WINPR_ASSERT(context);
+	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	WINPR_ASSERT(ww);
+
+	BYTE pdu[8];
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
+	Stream_Write_UINT16(s, WWDISPLAY_PDU_VBLANK_PERIOD);
+	Stream_Write_UINT16(s, monitor);
+	Stream_Write_UINT32(s, period_ns);
+
+	UINT rc = CHANNEL_RC_OK;
+	EnterCriticalSection(&ww->lock);
+	if (ww->channel)
+		rc = ww->channel->Write(ww->channel, sizeof(pdu), pdu, nullptr);
+	LeaveCriticalSection(&ww->lock);
+	return rc;
+}
+
 static UINT wwdisplay_set_vail(WwDisplayClientContext* context, UINT32 flags)
 {
 	WINPR_ASSERT(context);
@@ -304,6 +326,7 @@ static UINT wwdisplay_plugin_initialize(GENERIC_DYNVC_PLUGIN* base,
 	context->handle = ww;
 	context->SetRefreshRate = wwdisplay_set_refresh_rate;
 	context->SendPresentTiming = wwdisplay_send_present_timing;
+	context->SendVBlankPeriod = wwdisplay_send_vblank_period;
 	context->SetVail = wwdisplay_set_vail;
 	context->SendVailAck = wwdisplay_send_vail_ack;
 	context->SendVailBuffer = wwdisplay_send_vail_buffer;
