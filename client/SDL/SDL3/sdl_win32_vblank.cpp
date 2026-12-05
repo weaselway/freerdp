@@ -17,6 +17,9 @@
 
 #include "sdl_win32_vblank.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 #include <dwmapi.h>
 #include <dxgi.h>
 
@@ -86,6 +89,8 @@ void SdlWin32VBlank::run()
 			_last = 0;
 			_period = 0;
 			early = 0;
+			_fit.n = 0;
+			publish(0, 0);
 		}
 
 		/* Some outputs return from WaitForVBlank at once: an Arc 140V at
@@ -130,9 +135,24 @@ void SdlWin32VBlank::vblank(int64_t qpc)
 {
 	std::scoped_lock lock(_lock);
 	const auto delta = (_last != 0) ? qpc - _last : 0;
+	/* After DWM's timing, the output's one try every 5 s must not end DWM's
+	 * fit. */
+	const bool afterDwm = _lastDwm;
 	_last = qpc;
+	_lastDwm = false;
 	if (delta <= 0)
 		return;
+
+	/* Missed vblanks still count; a gap longer than a few does not. */
+	if ((_period != 0) && !afterDwm)
+	{
+		const auto k = (delta + _period / 2) / _period;
+		if (k >= 1 && k <= 4)
+		{
+			_count += k;
+			fitSample(qpc, _count, false);
+		}
+	}
 
 	if (_period == 0 || _outliers >= 8)
 	{
@@ -165,7 +185,82 @@ bool SdlWin32VBlank::dwmTiming()
 	_last = static_cast<int64_t>(info.qpcVBlank);
 	_period = static_cast<int64_t>(info.qpcRefreshPeriod);
 	_outliers = 0;
+	_lastDwm = true;
+	fitSample(_last, static_cast<int64_t>(info.cRefresh), true);
 	return true;
+}
+
+/* The EMA in vblank() leaves the period up to 16 ticks off, and DWM's may be
+ * the nominal one. The fit gives the real one, for the server's vblank to run
+ * at; a window that does not fit a straight line well is dropped. */
+void SdlWin32VBlank::fitSample(int64_t qpc, int64_t count, bool dwm)
+{
+	auto& f = _fit;
+	if ((f.n > 0) && (f.dwm == dwm))
+	{
+		const auto k = count - f.lastCount;
+		if (k == 0)
+			return;
+		const auto off = static_cast<double>(qpc - f.lastQpc) - static_cast<double>(k) * f.p0;
+		if ((k < 0) || (k > 100) || (std::abs(off) > f.p0 / 4))
+			f.n = 0;
+	}
+	if ((f.n == 0) || (f.dwm != dwm))
+	{
+		if (_period == 0)
+			return;
+		f = Fit{};
+		f.dwm = dwm;
+		f.count0 = count;
+		f.qpc0 = qpc;
+		f.p0 = static_cast<double>(_period);
+	}
+
+	const auto x = static_cast<double>(count - f.count0);
+	const auto r = static_cast<double>(qpc - f.qpc0) - x * f.p0;
+	f.n += 1;
+	f.sx += x;
+	f.sr += r;
+	f.sxx += x * x;
+	f.sxr += x * r;
+	f.srr += r * r;
+	f.lastCount = count;
+	f.lastQpc = qpc;
+	if (qpc - f.qpc0 < 10 * _freq)
+		return;
+
+	const auto d = f.n * f.sxx - f.sx * f.sx;
+	if ((f.n >= 50) && (d > 0))
+	{
+		const auto b = (f.n * f.sxr - f.sx * f.sr) / d;
+		const auto a = (f.sr - b * f.sx) / f.n;
+		const auto rms = std::sqrt(std::max(0.0, (f.srr - a * f.sr - b * f.sxr) / f.n));
+		if ((rms < f.p0 / 10) && (std::abs(b) < f.p0 / 100))
+			publish(
+			    static_cast<uint32_t>(std::llround((f.p0 + b) * 1e9 / static_cast<double>(_freq))),
+			    qpc);
+	}
+	f.n = 0;
+}
+
+void SdlWin32VBlank::publish(uint32_t periodNs, int64_t qpc)
+{
+	if ((periodNs == 0) && (_periodNs == 0))
+		return;
+	_periodNs = periodNs;
+	_periodAt = qpc;
+	_periodSeq++;
+}
+
+uint32_t SdlWin32VBlank::periodNs(uint64_t* seq)
+{
+	LARGE_INTEGER now = {};
+	(void)QueryPerformanceCounter(&now);
+	std::scoped_lock lock(_lock);
+	if ((_periodNs != 0) && (now.QuadPart - _periodAt > 30 * _freq))
+		publish(0, 0);
+	*seq = _periodSeq;
+	return _periodNs;
 }
 
 int32_t SdlWin32VBlank::periodUs()

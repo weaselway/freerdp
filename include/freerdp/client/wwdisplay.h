@@ -38,6 +38,11 @@ extern "C"
 	typedef UINT (*pcWwDisplaySendPresentTiming)(WwDisplayClientContext* context, UINT16 monitor,
 	                                             UINT32 frames, INT32 slack_us);
 
+	/* Sends WWDISPLAY_PDU_VBLANK_PERIOD if the server has the channel open;
+	 * otherwise it is dropped. */
+	typedef UINT (*pcWwDisplaySendVBlankPeriod)(WwDisplayClientContext* context, UINT16 monitor,
+	                                            UINT32 period_ns);
+
 	/* Set by the client: the server's WWDISPLAY_INHIBIT_* flags, on the channel's
 	 * thread. 0 again when the channel closes. */
 	typedef void (*pcWwDisplayInhibit)(WwDisplayClientContext* context, UINT32 flags);
@@ -75,6 +80,7 @@ extern "C"
 		pcWwDisplaySendVailBuffer SendVailBuffer;
 		pcWwDisplayVailTarget VailTarget;
 		pcWwDisplayVailPresent VailPresent;
+		pcWwDisplaySendVBlankPeriod SendVBlankPeriod;
 	};
 
 #ifdef __cplusplus
