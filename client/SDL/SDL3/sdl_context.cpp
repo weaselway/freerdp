@@ -99,8 +99,8 @@ SdlContext::SdlContext(rdpContext* context)
 	                  nullptr, "the connection dialog with progress and errors" });
 	_args.push_back({ sdl_info, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1,
 	                  nullptr,
-	                  "the stats and info overlay from the start (its hotkey SDL_Info, default "
-	                  "<modifier>+I, shows and hides it)" });
+	                  "the stats and info overlay from the start, needs -sdl-presenter (its "
+	                  "hotkey SDL_Info has no default key)" });
 	_args.push_back({ sdl_show_damage, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr,
 	                  -1, nullptr, "Outline the regions updated in each frame" });
 	_args.push_back({ sdl_show_stats, COMMAND_LINE_VALUE_OPTIONAL, "<text scale>", nullptr, nullptr,
