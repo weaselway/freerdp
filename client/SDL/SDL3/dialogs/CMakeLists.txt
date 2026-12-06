@@ -79,7 +79,8 @@ add_subdirectory(res)
 add_library(sdl3-dialogs STATIC ${SRCS} sdl_connection_dialog_hider.hpp sdl_connection_dialog_hider.cpp)
 
 set_property(TARGET sdl3-dialogs PROPERTY FOLDER "Client/SDL")
-target_link_libraries(sdl3-dialogs PRIVATE ${LIBS})
+# PUBLIC: sdl_overlay.hpp in the viewer includes SDL3_ttf too.
+target_link_libraries(sdl3-dialogs PUBLIC ${LIBS})
 
 option(SDL_DIALOG_TEST "Build dialog test binaries" OFF)
 if(SDL_DIALOG_TEST)
