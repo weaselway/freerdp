@@ -863,6 +863,10 @@ bool sdlInput::mouse_focus(Uint32 windowID)
 
 bool sdlInput::mouse_grab(Uint32 windowID, bool enable)
 {
+	/* With /mouse:relative, only focus and the hotkey grab, through setGrab(). */
+	if (relativeMouse())
+		return true;
+
 	auto cfg_enabled = freerdp_settings_get_bool(_sdl->context()->settings, FreeRDP_GrabMouse);
 	auto status = enable && cfg_enabled;
 
@@ -885,7 +889,11 @@ bool sdlInput::setGrab(Uint32 windowID, bool enable)
 {
 	if (!relativeMouse())
 		return keyboard_grab(windowID, enable);
-	if (!mouse_grab(windowID, enable))
+	auto window = _sdl->getWindowForId(windowID);
+	if (!window)
+		return false;
+	std::ignore = _sdl->setGrabMouse(enable);
+	if (!window->grabMouse(enable))
 		return false;
 	_sdl->setHint(enable ? std::string() : notCapturedHint());
 	return keyboard_grab(windowID, enable);
