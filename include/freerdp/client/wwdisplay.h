@@ -50,6 +50,16 @@ extern "C"
 	/* Remembers WWDISPLAY_VAIL_* flags and sends them like the refresh rate. */
 	typedef UINT (*pcWwDisplaySetVail)(WwDisplayClientContext* context, UINT32 flags);
 
+	/* Remembers WWDISPLAY_CURSOR_* flags and sends them like the VAIL flags. */
+	typedef UINT (*pcWwDisplaySetCursorCaps)(WwDisplayClientContext* context, UINT32 flags);
+
+	/* Set by the client: the WWDISPLAY_CURSOR_* flags the server took, 0 when
+	 * the channel closes; and WWDISPLAY_PDU_CURSOR_POSITION. On the channel's
+	 * thread. */
+	typedef void (*pcWwDisplayCursorCaps)(WwDisplayClientContext* context, UINT32 flags);
+	typedef void (*pcWwDisplayCursorPosition)(WwDisplayClientContext* context, UINT16 monitor,
+	                                          INT32 x, INT32 y, UINT32 flags);
+
 	/* Sends WWDISPLAY_PDU_VAIL_ACK if the server has the channel open. */
 	typedef UINT (*pcWwDisplaySendVailAck)(WwDisplayClientContext* context, UINT16 monitor,
 	                                       UINT64 presentId, UINT32 status);
@@ -81,6 +91,9 @@ extern "C"
 		pcWwDisplayVailTarget VailTarget;
 		pcWwDisplayVailPresent VailPresent;
 		pcWwDisplaySendVBlankPeriod SendVBlankPeriod;
+		pcWwDisplaySetCursorCaps SetCursorCaps;
+		pcWwDisplayCursorCaps CursorCaps;
+		pcWwDisplayCursorPosition CursorPosition;
 	};
 
 #ifdef __cplusplus
