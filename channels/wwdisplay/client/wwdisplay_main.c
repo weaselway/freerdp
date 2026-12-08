@@ -38,7 +38,24 @@ typedef struct
 	IWTSVirtualChannel* channel; /* while the server has it open */
 	UINT32 refresh_mhz[WWDISPLAY_MAX_MONITORS]; /* 0 until the client knows it */
 	UINT32 vail_flags;
+	UINT32 cursor_flags;
 } WWDISPLAY_PLUGIN;
+
+/* Under the lock. */
+static UINT wwdisplay_send_cursor_caps(WWDISPLAY_PLUGIN* ww)
+{
+	BYTE pdu[8];
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
+
+	if (!ww->channel || ww->cursor_flags == 0)
+		return CHANNEL_RC_OK;
+
+	Stream_Write_UINT16(s, WWDISPLAY_PDU_CURSOR_CAPS);
+	Stream_Write_UINT16(s, 0);
+	Stream_Write_UINT32(s, ww->cursor_flags);
+	return ww->channel->Write(ww->channel, sizeof(pdu), pdu, nullptr);
+}
 
 /* Under the lock. */
 static UINT wwdisplay_send_vail_caps(WWDISPLAY_PLUGIN* ww)
@@ -129,6 +146,28 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 		return CHANNEL_RC_OK;
 	}
 
+	if (type == WWDISPLAY_PDU_CURSOR_POSITION)
+	{
+		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 12))
+			return ERROR_INVALID_DATA;
+		const INT32 x = Stream_Get_INT32(data);
+		const INT32 y = Stream_Get_INT32(data);
+		const UINT32 flags = Stream_Get_UINT32(data);
+		if (ww->context->CursorPosition)
+			ww->context->CursorPosition(ww->context, monitor, x, y, flags);
+		return CHANNEL_RC_OK;
+	}
+	if (type == WWDISPLAY_PDU_CURSOR_CAPS)
+	{
+		if (!Stream_CheckAndLogRequiredLengthWLog(ww->base.log, data, 4))
+			return ERROR_INVALID_DATA;
+		const UINT32 flags = Stream_Get_UINT32(data);
+		WLog_Print(ww->base.log, WLOG_DEBUG, "cursor caps 0x%08" PRIx32 " taken", flags);
+		if (ww->context->CursorCaps)
+			ww->context->CursorCaps(ww->context, flags);
+		return CHANNEL_RC_OK;
+	}
+
 	/* Other types are for a newer client. */
 	if (type != WWDISPLAY_PDU_INHIBIT)
 		return CHANNEL_RC_OK;
@@ -152,6 +191,8 @@ static UINT wwdisplay_on_open(IWTSVirtualChannelCallback* pChannelCallback)
 		rc = wwdisplay_send_refresh_rate(ww, i);
 	if (rc == CHANNEL_RC_OK)
 		rc = wwdisplay_send_vail_caps(ww);
+	if (rc == CHANNEL_RC_OK)
+		rc = wwdisplay_send_cursor_caps(ww);
 	LeaveCriticalSection(&ww->lock);
 	return rc;
 }
@@ -168,6 +209,9 @@ static UINT wwdisplay_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 		ww->channel = nullptr;
 	LeaveCriticalSection(&ww->lock);
 	wwdisplay_inhibit(ww, 0);
+	/* Nobody tells the client where the cursor is any more. */
+	if (ww->context->CursorCaps)
+		ww->context->CursorCaps(ww->context, 0);
 
 	if (ww->base.listener_callback && ww->base.listener_callback->channel_callback == callback)
 		ww->base.listener_callback->channel_callback = nullptr;
@@ -258,6 +302,23 @@ static UINT wwdisplay_set_vail(WwDisplayClientContext* context, UINT32 flags)
 	return rc;
 }
 
+static UINT wwdisplay_set_cursor_caps(WwDisplayClientContext* context, UINT32 flags)
+{
+	WINPR_ASSERT(context);
+	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	WINPR_ASSERT(ww);
+
+	UINT rc = CHANNEL_RC_OK;
+	EnterCriticalSection(&ww->lock);
+	if (flags != ww->cursor_flags)
+	{
+		ww->cursor_flags = flags;
+		rc = wwdisplay_send_cursor_caps(ww);
+	}
+	LeaveCriticalSection(&ww->lock);
+	return rc;
+}
+
 static UINT wwdisplay_send_vail_ack(WwDisplayClientContext* context, UINT16 monitor,
                                     UINT64 presentId, UINT32 status)
 {
@@ -328,6 +389,7 @@ static UINT wwdisplay_plugin_initialize(GENERIC_DYNVC_PLUGIN* base,
 	context->SendPresentTiming = wwdisplay_send_present_timing;
 	context->SendVBlankPeriod = wwdisplay_send_vblank_period;
 	context->SetVail = wwdisplay_set_vail;
+	context->SetCursorCaps = wwdisplay_set_cursor_caps;
 	context->SendVailAck = wwdisplay_send_vail_ack;
 	context->SendVailBuffer = wwdisplay_send_vail_buffer;
 	ww->base.iface.pInterface = ww->context = context;

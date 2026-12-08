@@ -81,6 +81,20 @@
  * that present's texture now and reads the monitor's other one no more, so
  * the server may draw into it. A status other than 0: it could not, and the
  * server goes back to gfxredir.
+ *
+ * The client can draw the guest's cursor itself (/sdl-draw-cursor), where the
+ * compositor's cursor plane is, instead of handing the image to Windows.
+ *
+ * WWDISPLAY_PDU_CURSOR_CAPS, monitor 0: UINT32 flags, WWDISPLAY_CURSOR_DRAWN
+ * when the client wants to draw the cursor. Sent when the channel opens if
+ * not 0. The server sends the flags it takes back; only then does the client
+ * draw.
+ *
+ * WWDISPLAY_PDU_CURSOR_POSITION, from the server: INT32 x, y, UINT32 flags.
+ * The pointer in the monitor's pixels, hotspot included, on every move while
+ * the client draws the cursor; the pointer image's hotspot goes there.
+ * WWDISPLAY_CURSOR_FRAME_FOLLOWS: the same commit changed the picture, and a
+ * frame for the monitor is on its way, which the cursor can wait for.
  */
 #define WWDISPLAY_CHANNEL_NAME "wwdisplay"
 #define WWDISPLAY_DVC_CHANNEL_NAME "Weaselway::Display"
@@ -94,11 +108,16 @@
 #define WWDISPLAY_PDU_VAIL_ACK 7
 #define WWDISPLAY_PDU_VAIL_BUFFER 8
 #define WWDISPLAY_PDU_VBLANK_PERIOD 9
+#define WWDISPLAY_PDU_CURSOR_CAPS 10
+#define WWDISPLAY_PDU_CURSOR_POSITION 11
 
 #define WWDISPLAY_INHIBIT_SYSTEM 0x1
 #define WWDISPLAY_INHIBIT_DISPLAY 0x2
 
 #define WWDISPLAY_VAIL_ACTIVE 0x1
+
+#define WWDISPLAY_CURSOR_DRAWN 0x1         /* CURSOR_CAPS */
+#define WWDISPLAY_CURSOR_FRAME_FOLLOWS 0x1 /* CURSOR_POSITION */
 
 #define WWDISPLAY_MAX_MONITORS 16
 
