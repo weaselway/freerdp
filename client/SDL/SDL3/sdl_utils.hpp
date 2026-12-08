@@ -57,6 +57,8 @@ enum
 	SDL_EVENT_USER_RENDERER,
 	/* RemoteApp windows' info (rdpContext::windowInfoService) to refresh */
 	SDL_EVENT_USER_WINDOW_INFO,
+	/* the server took /sdl-draw-cursor (code 1) or the channel went (code 0) */
+	SDL_EVENT_USER_CURSOR_MODE,
 	SDL_EVENT_USER_CERT_DIALOG,
 	SDL_EVENT_USER_SHOW_DIALOG,
 	SDL_EVENT_USER_AUTH_DIALOG,
