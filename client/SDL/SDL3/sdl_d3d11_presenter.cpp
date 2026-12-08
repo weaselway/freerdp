@@ -280,6 +280,11 @@ struct SdlD3D11Presenter::Impl
 	};
 	Overlay overlay;
 	Overlay notification;
+	/* The guest's cursor, its hotspot, and where that is in desktop pixels. */
+	Overlay cursor;
+	SDL_Point cursorHot{};
+	SDL_Point cursorPos{};
+	bool cursorVisible = false;
 	bool notificationBottom = false;
 	/* When the notification began to fade in, or out with fadingOut. */
 	Uint64 notificationSince = 0;
@@ -936,6 +941,7 @@ void SdlD3D11Presenter::Impl::release()
 	releaseZeroCopy();
 	overlay.view.reset();
 	notification.view.reset();
+	cursor.view.reset();
 	damageView.reset();
 	frameView.reset();
 	frame.reset();
@@ -1508,6 +1514,18 @@ bool SdlD3D11Presenter::setNotification(SDL_Surface* surface, bool bottom)
 	return _impl->setOverlay(_impl->notification, surface);
 }
 
+bool SdlD3D11Presenter::setCursor(SDL_Surface* surface, SDL_Point hotspot)
+{
+	_impl->cursorHot = hotspot;
+	return _impl->setOverlay(_impl->cursor, surface);
+}
+
+void SdlD3D11Presenter::setCursorPosition(SDL_Point pos, bool visible)
+{
+	_impl->cursorPos = pos;
+	_impl->cursorVisible = visible;
+}
+
 bool SdlD3D11Presenter::animating() const
 {
 	return _impl->animating;
@@ -1622,15 +1640,16 @@ bool SdlD3D11Presenter::draw()
 		context->UpdateSubresource(params, 0, nullptr, &data, 0, 0);
 		context->PSSetConstantBuffers(0, 1, &params);
 	};
-	const auto drawOverlay = [&](const Impl::Overlay& overlay, int x, int y, float alpha)
+	const auto drawOverlay = [&](const Impl::Overlay& overlay, float x, float y, float alpha,
+	                             SDL_FPoint scale = { 1.0f, 1.0f })
 	{
 		if (!overlay.view)
 			return;
 		setParams(overlay.params, alpha);
-		viewport.TopLeftX = static_cast<float>(x);
-		viewport.TopLeftY = static_cast<float>(y);
-		viewport.Width = static_cast<float>(overlay.w);
-		viewport.Height = static_cast<float>(overlay.h);
+		viewport.TopLeftX = x;
+		viewport.TopLeftY = y;
+		viewport.Width = static_cast<float>(overlay.w) * scale.x;
+		viewport.Height = static_cast<float>(overlay.h) * scale.y;
 		context->RSSetViewports(1, &viewport);
 
 		view = overlay.view.get();
@@ -1667,7 +1686,7 @@ bool SdlD3D11Presenter::draw()
 			edge(r.x + r.w - t, r.y, t, r.h);
 		}
 	}
-	drawOverlay(_impl->overlay, 0, 0, 1.0f);
+	drawOverlay(_impl->overlay, 0.0f, 0.0f, 1.0f);
 
 	/* Fades in over 200 ms and out over 150 ms, quick at first. */
 	const auto fadeMs = _impl->notificationFadingOut ? 150.0f : 200.0f;
@@ -1682,12 +1701,27 @@ bool SdlD3D11Presenter::draw()
 	/* It slides in from its edge by a sixth of its height, and back out. */
 	const auto slide = static_cast<int>(
 	    std::lround((1.0f - shown) * static_cast<float>(_impl->notification.h) / 6.0f));
-	drawOverlay(_impl->notification,
-	            std::max(0, (static_cast<int>(_impl->backW) - _impl->notification.w) / 2),
-	            _impl->notificationBottom
-	                ? std::max(0, static_cast<int>(_impl->backH) - _impl->notification.h) + slide
-	                : -slide,
-	            shown);
+	drawOverlay(
+	    _impl->notification,
+	    static_cast<float>(
+	        std::max(0, (static_cast<int>(_impl->backW) - _impl->notification.w) / 2)),
+	    static_cast<float>(
+	        _impl->notificationBottom
+	            ? std::max(0, static_cast<int>(_impl->backH) - _impl->notification.h) + slide
+	            : -slide),
+	    shown);
+
+	/* On top of everything, like a hardware cursor. */
+	if (_impl->cursorVisible)
+	{
+		const auto& s = _impl->scale;
+		drawOverlay(_impl->cursor,
+		            static_cast<float>(_impl->offset.x) +
+		                static_cast<float>(_impl->cursorPos.x - _impl->cursorHot.x) * s.x,
+		            static_cast<float>(_impl->offset.y) +
+		                static_cast<float>(_impl->cursorPos.y - _impl->cursorHot.y) * s.y,
+		            1.0f, s);
+	}
 	return true;
 }
 

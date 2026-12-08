@@ -143,6 +143,12 @@ class SdlD3D11Presenter
 	/* The same, centered at the top edge, or at the bottom edge. It fades in,
 	 * and out when surface is nullptr. */
 	[[nodiscard]] bool setNotification(SDL_Surface* surface, bool bottom);
+	/* The guest's cursor (/sdl-draw-cursor): a BGRA32 surface with
+	 * premultiplied alpha and its hotspot, drawn over everything from the next
+	 * draw() on, scaled like the desktop; nullptr removes it. */
+	[[nodiscard]] bool setCursor(SDL_Surface* surface, SDL_Point hotspot);
+	/* Where the cursor's hotspot is, in desktop pixels, and whether it shows. */
+	void setCursorPosition(SDL_Point pos, bool visible);
 	/* The last draw() was in the middle of a fade: present again soon. */
 	[[nodiscard]] bool animating() const;
 	/* Rects (window pixels) outlined by the next draw(). */
