@@ -150,6 +150,9 @@ bool sdl_push_user_event(Uint32 type, ...)
 			event->data1 = va_arg(ap, void*);
 			event->code = va_arg(ap, int);
 			break;
+		case SDL_EVENT_USER_CURSOR_MODE:
+			event->code = va_arg(ap, int);
+			break;
 		case SDL_EVENT_USER_RAIL_MOVE:
 			event->data1 = reinterpret_cast<void*>(static_cast<uintptr_t>(va_arg(ap, UINT32)));
 			event->code = va_arg(ap, int); /* RAIL_WMSZ_* move/resize type */
@@ -409,6 +412,7 @@ namespace sdl::utils
 			EV_CASE_STR(SDL_EVENT_USER_SCARD_RESULT);
 			EV_CASE_STR(SDL_EVENT_USER_RENDERER);
 			EV_CASE_STR(SDL_EVENT_USER_WINDOW_INFO);
+			EV_CASE_STR(SDL_EVENT_USER_CURSOR_MODE);
 			EV_CASE_STR(SDL_EVENT_USER_UPDATE);
 			EV_CASE_STR(SDL_EVENT_USER_CREATE_WINDOWS);
 			EV_CASE_STR(SDL_EVENT_USER_WINDOW_RESIZEABLE);

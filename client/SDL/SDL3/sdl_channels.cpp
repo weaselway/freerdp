@@ -33,6 +33,7 @@
 #include "sdl_channels.hpp"
 #include "sdl_context.hpp"
 #include "sdl_disp.hpp"
+#include "sdl_utils.hpp"
 
 #if defined(_WIN32)
 #include "sdl_win32_power.hpp"
@@ -205,6 +206,7 @@ void sdl_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEve
 		WINPR_ASSERT(ww);
 		sdl->getDisplayChannelContext().initRefreshRate(ww);
 		sdl->vailOpen(ww);
+		sdl->cursorOpen(ww);
 #if defined(_WIN32)
 		ww->Inhibit = [](WwDisplayClientContext*, UINT32 flags)
 		{ sdl_win32_power_inhibit(flags); };
@@ -259,6 +261,8 @@ void sdl_OnChannelDisconnectedEventHandler(void* context, const ChannelDisconnec
 	{
 		sdl->getDisplayChannelContext().uninitRefreshRate();
 		sdl->vailClose();
+		if (!sdl_push_user_event(SDL_EVENT_USER_CURSOR_MODE, 0))
+			WLog_Print(sdl->getWLog(), WLOG_WARN, "cannot stop drawing the cursor");
 	}
 
 	freerdp_client_OnChannelDisconnectedEventHandler(context, e);

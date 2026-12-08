@@ -124,6 +124,39 @@ void sdl_Pointer_FreeCopy(rdpPointer* pointer)
 	return sdl_push_user_event(SDL_EVENT_USER_POINTER_SET, pointer);
 }
 
+/* /sdl-draw-cursor: the presenters draw the image, so Windows shows none. */
+[[nodiscard]] static bool sdl_Pointer_SetDrawn(SdlContext* sdl, const sdlPointer* ptr)
+{
+	const auto& pointer = ptr->pointer;
+	const auto w = static_cast<int>(pointer.width);
+	const auto h = static_cast<int>(pointer.height);
+	std::shared_ptr<SDL_Surface> image;
+	if (ptr->data && (w > 0) && (h > 0))
+	{
+		std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> src{
+			SDL_CreateSurfaceFrom(w, h, sdl->pixelFormat(), ptr->data, 4 * w), SDL_DestroySurface
+		};
+		/* BGRA in memory, premultiplied, as the presenter's overlays are. */
+		auto converted = src ? SDL_ConvertSurface(src.get(), SDL_PIXELFORMAT_ARGB8888) : nullptr;
+		if (!converted || !SDL_PremultiplySurfaceAlpha(converted, false))
+		{
+			WLog_Print(sdl->getWLog(), WLOG_ERROR, "cannot convert the %dx%d cursor: %s", w, h,
+			           SDL_GetError());
+			SDL_DestroySurface(converted);
+			return false;
+		}
+		image.reset(converted, SDL_DestroySurface);
+	}
+	sdl->setDrawnCursorImage(image, { static_cast<int>(pointer.xPos),
+	                                  static_cast<int>(pointer.yPos) });
+	if (!SDL_HideCursor())
+	{
+		WLog_Print(sdl->getWLog(), WLOG_ERROR, "SDL_HideCursor failed");
+		return false;
+	}
+	return true;
+}
+
 bool sdl_Pointer_Set_Process(SdlContext* sdl)
 {
 	WINPR_ASSERT(sdl);
@@ -134,6 +167,8 @@ bool sdl_Pointer_Set_Process(SdlContext* sdl)
 	auto ptr = reinterpret_cast<sdlPointer*>(pointer);
 	if (!ptr)
 		return true;
+	if (sdl->drawsCursor())
+		return sdl_Pointer_SetDrawn(sdl, ptr);
 
 	rdpGdi* gdi = context->gdi;
 	WINPR_ASSERT(gdi);

@@ -251,6 +251,19 @@ class SdlContext
 	void vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UINT32 height, UINT32 luidLow,
 	                INT32 luidHigh);
 	void vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId, const SDL_Rect& rect);
+
+	/* /sdl-draw-cursor (WEASELWAY.md): the presenters draw the guest's cursor
+	 * where Weaselway::Display's CURSOR_POSITION puts it, instead of Windows
+	 * showing it at the mouse. cursorOpen() asks the server when the channel
+	 * connects; drawing starts with its answer (SDL_EVENT_USER_CURSOR_MODE,
+	 * setDrawCursor()) and ends when the channel goes. */
+	void cursorOpen(WwDisplayClientContext* ww);
+	[[nodiscard]] bool setDrawCursor(bool on);
+	[[nodiscard]] bool drawsCursor() const;
+	/* SDL thread: the image (BGRA32 with premultiplied alpha, nullptr hides
+	 * it) and its hotspot; whether the mouse is over one of the windows. */
+	void setDrawnCursorImage(const std::shared_ptr<SDL_Surface>& image, SDL_Point hotspot);
+	void setCursorInside(bool inside);
 	[[nodiscard]] bool minimizeAllWindows();
 	[[nodiscard]] int exitCode() const;
 	[[nodiscard]] SDL_PixelFormat pixelFormat() const;
@@ -558,4 +571,33 @@ class SdlContext
 	bool _touchpadGestures = false;
 	std::atomic<size_t> _virtualMonitors{ 0 }; /* the window count, read by the render thread */
 	bool _touchpadRaw = false;
+
+	/* See cursorOpen(). The channel thread sets the position, the SDL thread
+	 * the rest; the render thread hands it to the windows when serial moves
+	 * (applyDrawnCursor()). */
+	bool _drawCursorWanted = false;
+	std::atomic<bool> _drawCursor{ false };
+	struct DrawnCursor
+	{
+		std::shared_ptr<SDL_Surface> image;
+		SDL_Point hotspot{};
+		Uint64 imageSerial = 0;
+		int monitor = -1; /* the window whose monitorIndex() it is on */
+		SDL_Point pos{};
+		Uint64 deadlineNs = 0; /* see SdlWindow::setCursorPosition() */
+		bool inside = false;   /* the mouse is over a window */
+		bool grabbed = false;  /* /mouse:relative holds the mouse */
+		Uint64 serial = 0;
+	};
+	std::mutex _drawnCursorLock;
+	DrawnCursor _drawnCursor;
+	Uint64 _drawnCursorApplied = 0;      /* render thread */
+	Uint64 _drawnCursorImageApplied = 0; /* render thread */
+	/* Channel thread: CURSOR_POSITION. */
+	void cursorPosition(UINT16 monitor, INT32 x, INT32 y, UINT32 flags);
+	/* Render thread: hands a changed cursor to the windows and has the ones
+	 * whose change waited long enough present; lowers nextNs to the next
+	 * deadline. */
+	void applyDrawnCursor(Uint64 nowNs, Uint64& nextNs);
+	void wakeRenderThread();
 };

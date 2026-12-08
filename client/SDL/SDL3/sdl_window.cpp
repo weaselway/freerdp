@@ -199,7 +199,7 @@ SdlWindow::SdlWindow(SdlWindow&& other) noexcept
       _notificationText(std::move(other._notificationText)),
       _notificationColor(other._notificationColor), _notification(std::move(other._notification)),
       _notificationChanged(other._notificationChanged),
-      _notificationBottom(other._notificationBottom)
+      _notificationBottom(other._notificationBottom), _cursor(std::move(other._cursor))
 {
 	other._videoOverlays.clear();
 	other._window = nullptr;
@@ -572,6 +572,7 @@ bool SdlWindow::presenterUpload(SDL_Surface* surface, Uint64 sharedId, int w, in
 			toWindow(r);
 	}
 
+	_presentCursorOnly = false;
 	markPresentPending(now);
 	return true;
 #else
@@ -1069,13 +1070,24 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 	const auto drawStart = SDL_GetTicksNS();
 	addStat(STAT_SWAPWAIT, drawStart - _presentPendingSince);
 
+	/* Only a cursor moved: no frame for the stats or the server's timing. */
+	const bool frame = !_presentCursorOnly;
 	_presentPending = false;
 	_presentSlot = false;
+	_presentCursorOnly = false;
 	{
 		std::unique_lock lock(_notificationLock);
 		if (_notificationChanged &&
 		    _presenter->setNotification(_notification.get(), _notificationBottom))
 			_notificationChanged = false;
+	}
+	{
+		std::unique_lock lock(_cursorLock);
+		if (_cursor.imageChanged &&
+		    _presenter->setCursor(_cursor.image.get(), _cursor.hotspot))
+			_cursor.imageChanged = false;
+		_presenter->setCursorPosition(_cursor.pos, _cursor.visible);
+		_cursor.changed = false;
 	}
 	applyOverlay();
 	_presenter->setDamage(damage);
@@ -1086,12 +1098,13 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 
 	if (!_presenter->present())
 		return;
-	recordPresentTiming();
+	if (frame)
+		recordPresentTiming();
 	/* Each step of a fade is a present of its own, one per vblank. */
 	if (_presenter->animating())
 		markPresentPending(SDL_GetTicksNS());
 
-	if (showStats())
+	if (frame && showStats())
 	{
 		const auto now = SDL_GetTicksNS();
 		addStat(STAT_PRESENT, now - presentStart);
@@ -1224,12 +1237,56 @@ Uint64 SdlWindow::frameInterval(Uint64 nowNs)
 	return interval;
 }
 
+void SdlWindow::setCursorImage(const std::shared_ptr<SDL_Surface>& image, SDL_Point hotspot)
+{
+	std::unique_lock lock(_cursorLock);
+	_cursor.image = image;
+	_cursor.hotspot = hotspot;
+	_cursor.imageChanged = true;
+	_cursor.changed = true;
+	_cursor.deadlineNs = 0;
+}
+
+void SdlWindow::setCursorPosition(SDL_Point pos, bool visible, Uint64 deadlineNs)
+{
+	std::unique_lock lock(_cursorLock);
+	if ((pos.x == _cursor.pos.x) && (pos.y == _cursor.pos.y) && (visible == _cursor.visible))
+		return;
+	_cursor.pos = pos;
+	_cursor.visible = visible;
+	/* The earliest of the changes not shown yet decides. */
+	_cursor.deadlineNs =
+	    _cursor.changed ? std::min(_cursor.deadlineNs, deadlineNs) : deadlineNs;
+	_cursor.changed = true;
+}
+
+void SdlWindow::cursorPresent([[maybe_unused]] Uint64 nowNs, [[maybe_unused]] Uint64& nextNs)
+{
+#if defined(_WIN32)
+	std::unique_lock lock(_cursorLock);
+	if (!_presenter || !_cursor.changed)
+		return;
+	if (_cursor.deadlineNs > nowNs)
+	{
+		nextNs = std::min(nextNs, _cursor.deadlineNs);
+		return;
+	}
+	if (!_presentPending)
+		_presentCursorOnly = true;
+	markPresentPending(nowNs);
+#endif
+}
+
 bool SdlWindow::takeRedrawRequest()
 {
 #if defined(_WIN32)
 	if (_presenter && _presenter->takeRedrawRequest())
 	{
-		/* It lost the notification with its device. */
+		/* It lost the notification and the cursor with its device. */
+		{
+			std::unique_lock lock(_cursorLock);
+			_cursor.imageChanged = true;
+		}
 		std::unique_lock lock(_notificationLock);
 		_notificationChanged = true;
 		return true;

@@ -63,6 +63,7 @@ static constexpr auto sdl_stats_log = "sdl-stats-log";
 static constexpr auto sdl_touchpad_gestures = "sdl-touchpad-gestures";
 static constexpr auto sdl_windows = "sdl-windows";
 static constexpr auto sdl_touchpad_raw = "sdl-touchpad-raw";
+static constexpr auto sdl_draw_cursor = "sdl-draw-cursor";
 static constexpr auto hotkey_mod = "hotkey-mod";
 
 SdlContext::SdlContext(rdpContext* context)
@@ -137,6 +138,10 @@ SdlContext::SdlContext(rdpContext* context)
 	                  -1, nullptr,
 	                  "Forward every touchpad contact as touch input, for the server to move "
 	                  "its pointer with (Windows)" });
+	_args.push_back({ sdl_draw_cursor, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr,
+	                  -1, nullptr,
+	                  "Draw the remote cursor where the server's cursor plane is, instead of "
+	                  "as the Windows cursor (Windows, needs the presenter and weaselwayd)" });
 	_args.push_back({ hotkey_mod, COMMAND_LINE_VALUE_REQUIRED, "<keys>", nullptr, nullptr, -1,
 	                  nullptr,
 	                  "Modifier keys for the viewer hotkeys, joined by '+', from lctrl, rctrl, "
@@ -1799,7 +1804,11 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 	switch (ev.type)
 	{
 		case SDL_EVENT_WINDOW_MOUSE_ENTER:
+			setCursorInside(true);
 			return restoreCursor();
+		case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+			setCursorInside(false);
+			break;
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 #if defined(_WIN32)
 			sdl::win32::touchpad::cancelGesture();
@@ -2344,6 +2353,10 @@ int SdlContext::argumentHandler(const COMMAND_LINE_ARGUMENT_A* arg, void* custom
 		{
 			sdl->_touchpadRaw = arg->Value != nullptr;
 		}
+		else if (strcmp(arg->Name, sdl_draw_cursor) == 0)
+		{
+			sdl->_drawCursorWanted = arg->Value != nullptr;
+		}
 		else if (strcmp(arg->Name, hotkey_mod) == 0)
 		{
 			if (!arg->Value || !sdl->_input.setHotkeyModifiers(arg->Value))
@@ -2424,6 +2437,8 @@ void SdlContext::startRenderThread()
 	/* Anything queued before the thread existed went to the SDL thread, which
 	 * won't draw to these windows. */
 	_renderRedraw = true;
+	/* The windows may be new: they get the drawn cursor again. */
+	_drawnCursorApplied = _drawnCursorImageApplied = ~0ull;
 	_renderThread = std::thread(&SdlContext::renderThreadMain, this);
 	_renderActive = true;
 	(void)SetEvent(_renderWake);
@@ -2452,6 +2467,8 @@ void SdlContext::renderThreadMain()
 	/* Uploads happened whose superseded gfxredir buffers are not acked yet,
 	 * because a zero copy may still be reading them. */
 	bool ackOwed = false;
+	/* When a drawn cursor's change presents without a frame, ~0 for never. */
+	Uint64 cursorNextNs = ~0ull;
 	const auto copiesPending = [this]
 	{
 		for (auto& window : _windows)
@@ -2502,8 +2519,16 @@ void SdlContext::renderThreadMain()
 				handles.push_back(w.copyHandle());
 		}
 
-		const auto rc =
-		    WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, 1000);
+		/* A cursor change waiting for its frame presents alone at its deadline. */
+		DWORD timeoutMs = 1000;
+		if (cursorNextNs != ~0ull)
+		{
+			const auto now = SDL_GetTicksNS();
+			const auto leftNs = (cursorNextNs > now) ? cursorNextNs - now : 0;
+			timeoutMs = static_cast<DWORD>(std::min<Uint64>(1000, (leftNs + 999999) / 1000000));
+		}
+		const auto rc = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(),
+		                                       FALSE, timeoutMs);
 		if (_renderStop)
 			break;
 		if ((rc > WAIT_OBJECT_0) && (rc < WAIT_OBJECT_0 + 1 + waiting.size()))
@@ -2538,6 +2563,9 @@ void SdlContext::renderThreadMain()
 			ackOwed = true;
 		}
 		ackIfCopied();
+
+		cursorNextNs = ~0ull;
+		applyDrawnCursor(SDL_GetTicksNS(), cursorNextNs);
 
 		for (auto& window : _windows)
 		{
@@ -2890,6 +2918,127 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 	if (ww->SetVail(ww, WWDISPLAY_VAIL_ACTIVE) != CHANNEL_RC_OK)
 		WLog_Print(getWLog(), WLOG_WARN, "vail: cannot tell the server");
 #endif
+}
+
+void SdlContext::cursorOpen(WwDisplayClientContext* ww)
+{
+	WINPR_ASSERT(ww);
+	if (!_drawCursorWanted)
+		return;
+	if (!desktopPresenter())
+	{
+		WLog_Print(getWLog(), WLOG_WARN,
+		           "/sdl-draw-cursor needs the Direct3D 11 presenter, not RemoteApp; "
+		           "Windows shows the cursor");
+		return;
+	}
+
+	ww->custom = this;
+	ww->CursorCaps = [](WwDisplayClientContext*, UINT32 flags)
+	{
+		if (!sdl_push_user_event(SDL_EVENT_USER_CURSOR_MODE,
+		                         static_cast<int>(flags & WWDISPLAY_CURSOR_DRAWN)))
+			SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "cannot switch the cursor mode");
+	};
+	ww->CursorPosition = [](WwDisplayClientContext* context, UINT16 monitor, INT32 x, INT32 y,
+	                        UINT32 flags)
+	{ static_cast<SdlContext*>(context->custom)->cursorPosition(monitor, x, y, flags); };
+	if (ww->SetCursorCaps(ww, WWDISPLAY_CURSOR_DRAWN) != CHANNEL_RC_OK)
+		WLog_Print(getWLog(), WLOG_WARN, "cannot ask the server to let us draw the cursor");
+}
+
+bool SdlContext::drawsCursor() const
+{
+	return _drawCursor;
+}
+
+bool SdlContext::setDrawCursor(bool on)
+{
+	if (on == _drawCursor)
+		return true;
+	WLog_Print(getWLog(), WLOG_INFO, on ? "drawing the cursor" : "Windows shows the cursor");
+	if (!on)
+		setDrawnCursorImage(nullptr, {});
+	_drawCursor = on;
+	/* No enter event comes for a mouse that is over a window already. */
+	setCursorInside(SDL_GetMouseFocus() != nullptr);
+	return restoreCursor();
+}
+
+void SdlContext::setDrawnCursorImage(const std::shared_ptr<SDL_Surface>& image,
+                                     SDL_Point hotspot)
+{
+	{
+		std::unique_lock lock(_drawnCursorLock);
+		_drawnCursor.image = image;
+		_drawnCursor.hotspot = hotspot;
+		_drawnCursor.imageSerial++;
+		_drawnCursor.deadlineNs = 0;
+		_drawnCursor.serial++;
+	}
+	wakeRenderThread();
+}
+
+void SdlContext::setCursorInside(bool inside)
+{
+	{
+		std::unique_lock lock(_drawnCursorLock);
+		if (_drawnCursor.inside == inside)
+			return;
+		_drawnCursor.inside = inside;
+		_drawnCursor.deadlineNs = 0;
+		_drawnCursor.serial++;
+	}
+	wakeRenderThread();
+}
+
+void SdlContext::cursorPosition(UINT16 monitor, INT32 x, INT32 y, UINT32 flags)
+{
+	/* A frame of the same commit is due by then; it shows the cursor too, so
+	 * the cursor does not take the swap chain's slot from it. */
+	static constexpr Uint64 frameWaitNs = 20000000ull;
+	{
+		std::unique_lock lock(_drawnCursorLock);
+		_drawnCursor.monitor = monitor;
+		_drawnCursor.pos = { x, y };
+		_drawnCursor.deadlineNs =
+		    (flags & WWDISPLAY_CURSOR_FRAME_FOLLOWS) ? SDL_GetTicksNS() + frameWaitNs : 0;
+		_drawnCursor.serial++;
+	}
+	wakeRenderThread();
+}
+
+void SdlContext::wakeRenderThread()
+{
+#if defined(_WIN32)
+	if (_renderWake)
+		(void)SetEvent(_renderWake);
+#endif
+}
+
+void SdlContext::applyDrawnCursor(Uint64 nowNs, Uint64& nextNs)
+{
+	{
+		std::unique_lock lock(_drawnCursorLock);
+		const auto& c = _drawnCursor;
+		if (c.serial != _drawnCursorApplied)
+		{
+			const bool image = c.imageSerial != _drawnCursorImageApplied;
+			const bool shown = _drawCursor && c.image && (c.inside || c.grabbed);
+			for (auto& window : _windows)
+			{
+				auto& w = window.second;
+				if (image)
+					w.setCursorImage(c.image, c.hotspot);
+				w.setCursorPosition(c.pos, shown && (w.monitorIndex() == c.monitor),
+				                    c.deadlineNs);
+			}
+			_drawnCursorApplied = c.serial;
+			_drawnCursorImageApplied = c.imageSerial;
+		}
+	}
+	for (auto& window : _windows)
+		window.second.cursorPresent(nowNs, nextNs);
 }
 
 void SdlContext::vailClose()
@@ -3257,6 +3406,8 @@ bool SdlContext::restoreCursor()
 	switch (_cursorType)
 	{
 		case CURSOR_NULL:
+			if (drawsCursor())
+				setDrawnCursorImage(nullptr, {});
 			if (!SDL_HideCursor())
 			{
 				WLog_Print(getWLog(), WLOG_ERROR, "SDL_HideCursor failed");
@@ -3268,6 +3419,9 @@ bool SdlContext::restoreCursor()
 
 		case CURSOR_DEFAULT:
 		{
+			/* The server gave up on its own image: Windows shows its arrow. */
+			if (drawsCursor())
+				setDrawnCursorImage(nullptr, {});
 			auto def = SDL_GetDefaultCursor();
 			if (!SDL_SetCursor(def))
 			{
@@ -3422,6 +3576,15 @@ bool SdlContext::toggleGrabMouse()
 bool SdlContext::setGrabMouse(bool enter)
 {
 	_grabMouse = enter;
+	{
+		std::unique_lock lock(_drawnCursorLock);
+		if (_drawnCursor.grabbed != enter)
+		{
+			_drawnCursor.grabbed = enter;
+			_drawnCursor.serial++;
+		}
+	}
+	wakeRenderThread();
 	return true;
 }
 

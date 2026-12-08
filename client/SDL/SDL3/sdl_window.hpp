@@ -114,6 +114,17 @@ class SdlWindow
 	 * needs the whole desktop again. */
 	[[nodiscard]] bool takeRedrawRequest();
 
+	/* /sdl-draw-cursor, from any thread: the guest's cursor image (BGRA32 with
+	 * premultiplied alpha, nullptr for none) and its hotspot; where the hotspot
+	 * is in the window's desktop pixels and whether it shows there. A change
+	 * shows with the next present: a frame's, if one comes before deadlineNs
+	 * (0 for none to wait for), else one of its own (cursorPresent()). */
+	void setCursorImage(const std::shared_ptr<SDL_Surface>& image, SDL_Point hotspot);
+	void setCursorPosition(SDL_Point pos, bool visible, Uint64 deadlineNs = 0);
+	/* Render thread: has a present pending for a cursor change that waited
+	 * long enough, and lowers nextNs to when another one is due. */
+	void cursorPresent(Uint64 nowNs, Uint64& nextNs);
+
 	[[nodiscard]] Sint32 offsetX() const;
 	void setOffsetX(Sint32 x);
 
@@ -381,6 +392,7 @@ class SdlWindow
 
 	std::unique_ptr<SdlD3D11Presenter> _presenter;
 	bool _presentPending = false; /* uploaded, not presented yet */
+	bool _presentCursorOnly = false; /* the pending present has no frame */
 	bool _presentSlot = false;    /* the swap chain will take a frame */
 	Uint64 _presentPendingSince = 0;
 	Sint64 _presentPendingQpc = 0; /* QueryPerformanceCounter() at the same time */
@@ -429,4 +441,18 @@ class SdlWindow
 	};
 	bool _notificationChanged = false;
 	bool _notificationBottom = false;
+
+	/* See setCursorImage(), handed to the presenter on the render thread. */
+	struct CursorState
+	{
+		std::shared_ptr<SDL_Surface> image;
+		SDL_Point hotspot{};
+		bool imageChanged = false;
+		SDL_Point pos{};
+		bool visible = false;
+		bool changed = false;  /* not presented yet */
+		Uint64 deadlineNs = 0; /* when it gets a present of its own */
+	};
+	std::mutex _cursorLock;
+	CursorState _cursor;
 };

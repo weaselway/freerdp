@@ -354,6 +354,10 @@ static bool SDLCALL sdl_win32_message_hook(void* userdata, MSG* msg)
 						if (!sdl->setCursor(static_cast<rdpPointer*>(windowEvent.user.data1)))
 							throw ErrorMsg{ -1, windowEvent.type, "sdl->setCursor" };
 						break;
+					case SDL_EVENT_USER_CURSOR_MODE:
+						if (!sdl->setDrawCursor(windowEvent.user.code != 0))
+							throw ErrorMsg{ -1, windowEvent.type, "sdl->setDrawCursor" };
+						break;
 					case SDL_EVENT_USER_RAIL_MOVE:
 					{
 						const auto id = static_cast<uint32_t>(
