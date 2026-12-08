@@ -79,6 +79,21 @@ again, or `cmake --build build/freerdp`.
   `GrabMouse` for that. Right Ctrl+Right Shift+T turns it off and on
   (`client/SDL/SDL3/sdl_win32_touchpad.cpp`).
 
+- With `/sdl-draw-cursor` the SDL3 client draws the guest's cursor itself, on
+  the Direct3D 11 presenter's swap chain, instead of handing the image to
+  Windows. It asks weaselwayd with Weaselway::Display's `CURSOR_CAPS` and
+  starts once the server sends the flags back. From then on the server sends
+  `CURSOR_POSITION` on every move of the cursor plane, and the client hides
+  the Windows cursor over its windows and draws the image there, scaled like
+  the desktop. The cursor lands where the compositor put it, hotspot or not,
+  so a compositor that leaves the plane's hotspot at 0,0 (niri) shows its
+  cursor in the right place. The cost is latency: in absolute mode the
+  cursor moves only after the guest has moved its plane. A position marked
+  `FRAME_FOLLOWS` waits up to 20 ms for the frame of the same commit, so the
+  cursor does not take the swap chain's slot from that frame. With
+  `/mouse:relative` the hidden Windows cursor is still held at the reported
+  position. Without the presenter, or in RemoteApp, the flag does nothing.
+
 - `/hotkey-mod:<keys>` sets the modifier keys of the SDL3 client's hotkeys,
   Right Ctrl+Right Shift by default. It takes `lctrl`, `rctrl`, `lshift`,
   `rshift`, `lalt`, `ralt`, `lwin` and `rwin`, joined by `+`. Upstream reads
