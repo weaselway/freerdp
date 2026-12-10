@@ -15,6 +15,14 @@ The same build as a package, which is what CI and the weaselway image use:
 nix build .#sdl-freerdp      # result/bin/sdl-freerdp.exe, SDL3.dll, SDL3_ttf.dll
 ```
 
+For Windows on ARM, use the `arm64` dev shell or package. They set
+`TARGET_ARCH=aarch64`, and the script writes to `build/aarch64/`:
+
+```sh
+nix develop .#arm64 -c ./build-freerdp.sh
+nix build .#sdl-freerdp-arm64
+```
+
 Output, all in `build/`:
 
 - `sdl-freerdp.exe`: statically linked; imports only Windows system DLLs
@@ -42,6 +50,26 @@ again, or `cmake --build build/freerdp`.
   `CMAKE_FIND_ROOT_PATH` confinement. The cross wrappers find the right
   libraries anyway.
 - **wine:** only added on x86_64 hosts, since nixpkgs has no aarch64 wine64.
+
+## Windows on ARM
+
+The aarch64 build differs from the x86_64 one in three places:
+
+- **Toolchain:** GCC has no `aarch64-w64-mingw32` target, and nixpkgs' LLVM
+  one (`pkgsCross.ucrtAarch64`) fails to build its compiler-rt in nixos-26.05.
+  The flake takes the prebuilt release of
+  [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) for the host's
+  architecture instead, which also targets UCRT. Its `-gcc` and `-g++` names
+  call clang, so `mingw-env` works unchanged. It links libc++ statically, so
+  the exe still imports only Windows DLLs and SDL.
+- **SDL3 and SDL3_ttf:** the mingw tarballs have no aarch64 build. The script
+  takes the arm64 DLLs and import libraries out of the VC development zips,
+  which SDL builds with MSVC. The C ABI is the same.
+- **OpenSSL:** MSYS2's `clangarm64` package, at the same version as the
+  `ucrt64` one.
+
+The build runs on x86_64 and aarch64 Linux hosts alike, without compiling a
+toolchain.
 
 ## Notes
 

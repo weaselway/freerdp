@@ -7,7 +7,28 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 SOURCE=$SCRIPT_DIR
-BUILD_DIR="${SOURCE}/build/freerdp"
+
+# The Windows architecture to build for: x86_64 (the default) or aarch64, for
+# Windows on ARM. The aarch64 build needs an LLVM mingw toolchain, as GCC has
+# no aarch64-w64-mingw32 target. Its output goes to build/aarch64/.
+TARGET_ARCH=${TARGET_ARCH:-x86_64}
+case "$TARGET_ARCH" in
+x86_64)
+    BUILD_DIR="${SOURCE}/build/freerdp"
+    OUT_DIR="${SOURCE}/build"
+    CMAKE_PROCESSOR=x86_64
+    ;;
+aarch64)
+    BUILD_DIR="${SOURCE}/build/freerdp-aarch64"
+    OUT_DIR="${SOURCE}/build/aarch64"
+    CMAKE_PROCESSOR=ARM64
+    ;;
+*)
+    echo "build-freerdp.sh: TARGET_ARCH must be x86_64 or aarch64, not '$TARGET_ARCH'" >&2
+    exit 1
+    ;;
+esac
+TRIPLE=${TARGET_ARCH}-w64-mingw32
 
 # Official SDL mingw development tarballs. These are prebuilt and shared only
 # (libSDL3.dll.a import libs, no static archives), so WITH_SDL_LINK_SHARED stays ON
@@ -16,6 +37,12 @@ SDL3_VERSION=3.4.14
 SDL3_TTF_VERSION=3.2.2
 SDL3_SHA256=daad6044f75689ea5edb34eed0cc6dccac85246a3f469714d46da3a178ea7edc
 SDL3_TTF_SHA256=bb57f26787d6a2e108158562feb061fcdf6f68a110f9c8cf9af42ff343d4e41c
+# The mingw tarballs have no aarch64 build. aarch64 takes the arm64 DLLs and
+# import libraries of the VC development zips instead, which SDL builds with
+# MSVC. Their C ABI is the same, and their CMake config picks lib/arm64 from
+# the compiler's target.
+SDL3_VC_SHA256=2fe279e70d426e9c644b625acb3083eb3cfb263a92f2c5718aff18d24a8b6e96
+SDL3_TTF_VC_SHA256=67805c5babfc49ca0c56882dc9b8cabbcdd1e6f9edde10ddac91ddb38f3afb8c
 
 # MSYS2's prebuilt mingw OpenSSL, used in place of whatever the host toolchain
 # happens to ship for the target (nixpkgs' cross toolchain has none at all).
@@ -31,18 +58,42 @@ SDL3_TTF_SHA256=bb57f26787d6a2e108158562feb061fcdf6f68a110f9c8cf9af42ff343d4e41c
 # "undefined reference to `__imp__vsnprintf'" out of libcrypto.a.
 OPENSSL_VERSION=3.6.3-1
 OPENSSL_SHA256=6cab3e35b2b05da3a34126f3fdb7a4d0c942842c8cde355f53a07a717684313a
+# For aarch64, MSYS2's clangarm64 environment, which also links against UCRT.
+OPENSSL_ARM64_SHA256=e46e21bd5f1a3c36e391dbb0c7e5cf4fb6a35b2acd52e1992bfdd90fa415a310
 
 # Fetched dependencies, not sources, so they live under build/ with everything
 # else that is generated -- and are covered by its .gitignore entry.
-SDL3_DIR=${SOURCE}/build/SDL3-$SDL3_VERSION
-SDL3_TTF_DIR=${SOURCE}/build/SDL3_ttf-$SDL3_TTF_VERSION
-OPENSSL_DIR=${SOURCE}/build/openssl-ucrt64-$OPENSSL_VERSION
-
-SDL3_PREFIX=$SDL3_DIR/x86_64-w64-mingw32
-SDL3_TTF_PREFIX=$SDL3_TTF_DIR/x86_64-w64-mingw32
 # MSYS2 packages are rooted at the prefix they install into, so the usual
 # bin/include/lib live one level down, under the environment name.
-OPENSSL_PREFIX=$OPENSSL_DIR/ucrt64
+if [ "$TARGET_ARCH" = x86_64 ]; then
+    SDL3_DIR=${SOURCE}/build/SDL3-$SDL3_VERSION
+    SDL3_TTF_DIR=${SOURCE}/build/SDL3_ttf-$SDL3_TTF_VERSION
+    SDL3_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDL3_VERSION/SDL3-devel-$SDL3_VERSION-mingw.tar.gz
+    SDL3_TTF_URL=https://github.com/libsdl-org/SDL_ttf/releases/download/release-$SDL3_TTF_VERSION/SDL3_ttf-devel-$SDL3_TTF_VERSION-mingw.tar.gz
+    SDL3_PREFIX=$SDL3_DIR/x86_64-w64-mingw32
+    SDL3_TTF_PREFIX=$SDL3_TTF_DIR/x86_64-w64-mingw32
+    SDL3_DLL=$SDL3_PREFIX/bin/SDL3.dll
+    SDL3_TTF_DLL=$SDL3_TTF_PREFIX/bin/SDL3_ttf.dll
+    MSYS2_ENV=ucrt64
+    OPENSSL_URL=https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-$OPENSSL_VERSION-any.pkg.tar.zst
+else
+    # The VC zips unpack to the same directory names as the mingw tarballs.
+    SDL3_DIR=${SOURCE}/build/vc/SDL3-$SDL3_VERSION
+    SDL3_TTF_DIR=${SOURCE}/build/vc/SDL3_ttf-$SDL3_TTF_VERSION
+    SDL3_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDL3_VERSION/SDL3-devel-$SDL3_VERSION-VC.zip
+    SDL3_TTF_URL=https://github.com/libsdl-org/SDL_ttf/releases/download/release-$SDL3_TTF_VERSION/SDL3_ttf-devel-$SDL3_TTF_VERSION-VC.zip
+    SDL3_SHA256=$SDL3_VC_SHA256
+    SDL3_TTF_SHA256=$SDL3_TTF_VC_SHA256
+    SDL3_PREFIX=$SDL3_DIR
+    SDL3_TTF_PREFIX=$SDL3_TTF_DIR
+    SDL3_DLL=$SDL3_DIR/lib/arm64/SDL3.dll
+    SDL3_TTF_DLL=$SDL3_TTF_DIR/lib/arm64/SDL3_ttf.dll
+    MSYS2_ENV=clangarm64
+    OPENSSL_URL=https://mirror.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-openssl-$OPENSSL_VERSION-any.pkg.tar.zst
+    OPENSSL_SHA256=$OPENSSL_ARM64_SHA256
+fi
+OPENSSL_DIR=${SOURCE}/build/openssl-$MSYS2_ENV-$OPENSSL_VERSION
+OPENSSL_PREFIX=$OPENSSL_DIR/$MSYS2_ENV
 
 # Fetch and unpack the archives if they are not already here. Each ends up as
 # exactly the directory name built above, so the directory existing is the test
@@ -53,8 +104,8 @@ OPENSSL_PREFIX=$OPENSSL_DIR/ucrt64
 # $3 picks the layout. The SDL tarballs are "wrapped": they carry their own
 # top-level directory, so they unpack into the parent -- extracting into $dir
 # would nest them a level deeper. The MSYS2 package is "bare": its top level is
-# mingw64/ plus the package metadata files, so it gets a directory of its own
-# to keep that spill out of build/.
+# ucrt64/ or clangarm64/ plus the package metadata files, so it gets a
+# directory of its own to keep that spill out of build/.
 fetch_dep() {
     local dir=$1 url=$2 layout=$3 sha256=$4 tarball dest
 
@@ -80,7 +131,10 @@ fetch_dep() {
         mkdir -p "$dest"
     fi
 
-    tar xf "$tarball" -C "$dest"
+    case "$tarball" in
+    *.zip) unzip -q "$tarball" -d "$dest" ;;
+    *) tar xf "$tarball" -C "$dest" ;;
+    esac
     rm -f "$tarball"
 
     if [ ! -d "$dir" ]; then
@@ -89,30 +143,22 @@ fetch_dep() {
     fi
 }
 
-fetch_dep "$SDL3_DIR" \
-    "https://github.com/libsdl-org/SDL/releases/download/release-$SDL3_VERSION/SDL3-devel-$SDL3_VERSION-mingw.tar.gz" \
-    wrapped "$SDL3_SHA256"
-
-fetch_dep "$SDL3_TTF_DIR" \
-    "https://github.com/libsdl-org/SDL_ttf/releases/download/release-$SDL3_TTF_VERSION/SDL3_ttf-devel-$SDL3_TTF_VERSION-mingw.tar.gz" \
-    wrapped "$SDL3_TTF_SHA256"
-
-fetch_dep "$OPENSSL_DIR" \
-    "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-$OPENSSL_VERSION-any.pkg.tar.zst" \
-    bare "$OPENSSL_SHA256"
+fetch_dep "$SDL3_DIR" "$SDL3_URL" wrapped "$SDL3_SHA256"
+fetch_dep "$SDL3_TTF_DIR" "$SDL3_TTF_URL" wrapped "$SDL3_TTF_SHA256"
+fetch_dep "$OPENSSL_DIR" "$OPENSSL_URL" bare "$OPENSSL_SHA256"
 
 if [ ! -d "$OPENSSL_PREFIX" ]; then
     echo "build-freerdp.sh: $OPENSSL_DIR has no $(basename "$OPENSSL_PREFIX")/ prefix" >&2
     exit 1
 fi
 
-source mingw-env x86_64-w64-mingw32
+source mingw-env "$TRIPLE"
 
 # See the note at the top: confine find_* to the target sysroot on layouts that
 # have one, and leave it alone where there is none. MINGW_SYSROOT overrides the
 # guess.
 CROSS_FIND_ARGS=()
-MINGW_SYSROOT=${MINGW_SYSROOT:-/usr/x86_64-w64-mingw32}
+MINGW_SYSROOT=${MINGW_SYSROOT:-/usr/$TRIPLE}
 if [ -d "$MINGW_SYSROOT" ]; then
     CROSS_FIND_ARGS=(
         -DCMAKE_FIND_ROOT_PATH="$MINGW_SYSROOT;$SDL3_PREFIX;$SDL3_TTF_PREFIX;$OPENSSL_PREFIX"
@@ -140,7 +186,7 @@ fi
 # turns on by default whenever the compiler supports it.)
 CXX_BINUTILS_ARGS=()
 for pair in AR:gcc-ar RANLIB:gcc-ranlib; do
-    tool_path=$(command -v "x86_64-w64-mingw32-${pair#*:}" || true)
+    tool_path=$(command -v "$TRIPLE-${pair#*:}" || true)
     if [ -n "$tool_path" ]; then
         CXX_BINUTILS_ARGS+=("-DCMAKE_CXX_COMPILER_${pair%%:*}=$tool_path")
     fi
@@ -149,7 +195,7 @@ done
 if [ ! -f "$BUILD_DIR/okay" ]; then
 cmake -GNinja \
     -DCMAKE_SYSTEM_NAME=Windows \
-    -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+    -DCMAKE_SYSTEM_PROCESSOR="$CMAKE_PROCESSOR" \
     "${CROSS_FIND_ARGS[@]}" \
     "${CXX_BINUTILS_ARGS[@]}" \
     -DCMAKE_PREFIX_PATH="$SDL3_PREFIX;$SDL3_TTF_PREFIX;$OPENSSL_PREFIX" \
@@ -186,5 +232,6 @@ fi
 
 cmake --build "$BUILD_DIR"
 
-cp -v "${BUILD_DIR}/client/SDL/SDL3/sdl-freerdp.exe" "${SOURCE}/build/"
-cp -v "$SDL3_PREFIX/bin/SDL3.dll" "$SDL3_TTF_PREFIX/bin/SDL3_ttf.dll" "${SOURCE}/build/"
+mkdir -p "$OUT_DIR"
+cp -v "${BUILD_DIR}/client/SDL/SDL3/sdl-freerdp.exe" "$OUT_DIR/"
+cp -v "$SDL3_DLL" "$SDL3_TTF_DLL" "$OUT_DIR/"
