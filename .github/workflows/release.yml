@@ -23,13 +23,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The name and the flat layout are what weaselway's
-          # install-freerdp.sh downloads and unpacks.
-          asset="freerdp-${GITHUB_REF_NAME}.zip"
-          (cd result/bin && zip -9 "${GITHUB_WORKSPACE}/${asset}" sdl-freerdp.exe ./*.dll)
+          # The names and the flat layout are what weaselway's installer
+          # (distro/install.py) downloads and unpacks.
+          assets=()
+          for arch in amd64 arm64; do
+              asset="freerdp-${arch}-${GITHUB_REF_NAME}.zip"
+              (cd "result-${arch}/bin" && zip -9 "${GITHUB_WORKSPACE}/${asset}" sdl-freerdp.exe ./*.dll)
+              assets+=("${asset}")
+          done
           # If a release already exists for this tag, `gh release create`
           # fails and the workflow fails with it rather than replacing a
           # published artifact.
-          gh release create "${GITHUB_REF_NAME}" "${asset}" \
+          gh release create "${GITHUB_REF_NAME}" "${assets[@]}" \
               --title "${GITHUB_REF_NAME}" \
               --generate-notes

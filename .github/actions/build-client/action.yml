@@ -1,7 +1,8 @@
 name: Build the Windows client
 description: >
-  Builds the flake's sdl-freerdp package (see WEASELWAY.md), leaving
-  sdl-freerdp.exe, SDL3.dll and SDL3_ttf.dll in result/bin.
+  Builds the flake's sdl-freerdp and sdl-freerdp-arm64 packages (see
+  WEASELWAY.md), leaving sdl-freerdp.exe, SDL3.dll and SDL3_ttf.dll in
+  result-amd64/bin and result-arm64/bin.
 
 inputs:
   cachix-auth-token:
@@ -29,8 +30,11 @@ runs:
         name: weaselway
         authToken: ${{ inputs.cachix-auth-token }}
 
+    # The arm64 build uses the prebuilt llvm-mingw, which runs on this x86
+    # runner too.
     - name: Build sdl-freerdp.exe
       shell: bash
       run: |
-        nix build --print-build-logs .#sdl-freerdp
-        ls -l result/bin
+        nix build --print-build-logs --out-link result-amd64 .#sdl-freerdp
+        nix build --print-build-logs --out-link result-arm64 .#sdl-freerdp-arm64
+        ls -l result-amd64/bin result-arm64/bin
