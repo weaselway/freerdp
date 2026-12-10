@@ -223,9 +223,6 @@ namespace
 	bool g_holdClips = false;
 	constexpr Uint64 kHoldTailMs = 300;
 
-	/* Not provided below WINVER 0x0603. */
-	constexpr auto kInputDeviceTouchpad = static_cast<INPUT_MESSAGE_DEVICE_TYPE>(0x10);
-
 	[[nodiscard]] HWND windowHandle(SDL_Window* window)
 	{
 		return static_cast<HWND>(SDL_GetPointerProperty(
@@ -869,8 +866,13 @@ namespace
 		if (!SDL_GetKeyboardFocus())
 			return false;
 
+		/* IMDT_TOUCHPAD, not provided below WINVER 0x0603. An integer,
+		 * because clang rejects a constant outside the older enum's range. */
+		constexpr UINT kInputDeviceTouchpad = 0x10;
+
 		INPUT_MESSAGE_SOURCE source{};
-		if (!GetCurrentInputMessageSource(&source) || (source.deviceType != kInputDeviceTouchpad))
+		if (!GetCurrentInputMessageSource(&source) ||
+		    (static_cast<UINT>(source.deviceType) != kInputDeviceTouchpad))
 			return false;
 		WLog_DBG(TAG, "dropped Windows' mouse message 0x%04X made of the touchpad",
 		         static_cast<unsigned>(msg->message));
