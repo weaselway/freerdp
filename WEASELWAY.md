@@ -1,75 +1,55 @@
 # Building FreeRDP for weaselway (Nix)
 
 This builds the Windows SDL3 client (`sdl-freerdp.exe`) that
-`weaselway/bin/ww-start-viewer.sh` runs. It cross-compiles with the dev shell in
-[flake.nix](flake.nix) (nixpkgs `nixos-26.05`, `pkgsCross.ucrt64`). Nothing
-is installed.
+`weaselway/bin/ww-start-viewer.sh` runs, for x86_64 and for Windows on ARM
+(aarch64). It cross-compiles with the dev shells in [flake.nix](flake.nix).
+Nothing is installed.
 
 ```sh
-nix develop -c ./build-freerdp.sh
+nix develop -c ./build-freerdp.sh          # x86_64, output in build/x86_64/
+nix develop .#arm64 -c ./build-freerdp.sh  # aarch64, output in build/aarch64/
 ```
 
-The same build as a package, which is what CI and the weaselway image use:
+The same builds as packages, which is what CI and the weaselway image use:
 
 ```sh
-nix build .#sdl-freerdp      # result/bin/sdl-freerdp.exe, SDL3.dll, SDL3_ttf.dll
-```
-
-For Windows on ARM, use the `arm64` dev shell or package. They set
-`TARGET_ARCH=aarch64`, and the script writes to `build/aarch64/`:
-
-```sh
-nix develop .#arm64 -c ./build-freerdp.sh
+nix build .#sdl-freerdp        # result/bin/sdl-freerdp.exe, SDL3.dll, SDL3_ttf.dll
 nix build .#sdl-freerdp-arm64
 ```
 
-Output, all in `build/`:
+Each output directory holds:
 
-- `sdl-freerdp.exe`: statically linked; imports only Windows system DLLs
-  (UCRT `api-ms-win-crt-*`) plus SDL
+- `sdl-freerdp.exe`: statically linked, libc++ included; imports only
+  Windows system DLLs (UCRT `api-ms-win-crt-*`) plus SDL
 - `SDL3.dll`, `SDL3_ttf.dll`: copy these next to the exe
 
 The cmake configuration lives in [build-freerdp.sh](build-freerdp.sh) and is
-the only place the flags are kept. It runs `cmake` only when
-`build/freerdp/okay` is missing, so to re-apply changed flags run
-`rm -rf build/freerdp`. Incremental rebuilds after that are just the script
-again, or `cmake --build build/freerdp`.
+the only place the flags are kept. The dev shell sets `TARGET_ARCH`, which
+picks the architecture. The script runs `cmake` only when
+`build/freerdp-<arch>/okay` is missing, so to re-apply changed flags run
+`rm -rf build/freerdp-<arch>`. Incremental rebuilds after that are just the
+script again, or `cmake --build build/freerdp-<arch>`.
 
 ## How the Nix shell fits the script
 
-- **Toolchain:** `x86_64-w64-mingw32-gcc` 15.x targeting **UCRT**. It has to
-  be UCRT and not msvcrt (`pkgsCross.mingwW64`), because the script links
-  MSYS2's `ucrt64` OpenSSL. See the comment in the script.
+- **Toolchain:** the prebuilt Linux release of
+  [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), clang targeting
+  **UCRT**, for both architectures. GCC has no `aarch64-w64-mingw32` target,
+  and nixpkgs' LLVM one (`pkgsCross.ucrtAarch64`) fails to build its
+  compiler-rt in nixos-26.05. Being prebuilt, llvm-mingw also needs no
+  binary cache: no machine compiles a cross toolchain.
 - **`source mingw-env`:** that is an Arch helper. The shell provides a small
   `mingw-env` on `PATH` that exports `CC`/`CXX`/`AR`/`RANLIB`/`RC` for the
-  cross tools.
-- **Dependencies:** the script downloads SDL3, SDL3_ttf and OpenSSL itself
-  into `build/`, so the shell only adds curl/tar/zstd/cacert. No nixpkgs
-  Windows libraries are used.
-- **`MINGW_SYSROOT`:** it doesn't exist on NixOS, so the script skips its
-  `CMAKE_FIND_ROOT_PATH` confinement. The cross wrappers find the right
-  libraries anyway.
+  cross tools. llvm-mingw's `-gcc` and `-g++` names call clang.
+- **SDL3 and SDL3_ttf:** the script takes the DLLs and import libraries out of
+  the official VC development zips, which SDL builds with MSVC. The C ABI is
+  the same, and the mingw tarballs have no aarch64 build.
+- **OpenSSL:** MSYS2's packages from its LLVM environments, `clang64` and
+  `clangarm64`, which link against UCRT too.
+- **Downloads:** the script fetches SDL3, SDL3_ttf and OpenSSL itself into
+  `build/`, so the shell only adds curl, tar, unzip, zstd and cacert. No
+  nixpkgs Windows libraries are used.
 - **wine:** only added on x86_64 hosts, since nixpkgs has no aarch64 wine64.
-
-## Windows on ARM
-
-The aarch64 build differs from the x86_64 one in three places:
-
-- **Toolchain:** GCC has no `aarch64-w64-mingw32` target, and nixpkgs' LLVM
-  one (`pkgsCross.ucrtAarch64`) fails to build its compiler-rt in nixos-26.05.
-  The flake takes the prebuilt release of
-  [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) for the host's
-  architecture instead, which also targets UCRT. Its `-gcc` and `-g++` names
-  call clang, so `mingw-env` works unchanged. It links libc++ statically, so
-  the exe still imports only Windows DLLs and SDL.
-- **SDL3 and SDL3_ttf:** the mingw tarballs have no aarch64 build. The script
-  takes the arm64 DLLs and import libraries out of the VC development zips,
-  which SDL builds with MSVC. The C ABI is the same.
-- **OpenSSL:** MSYS2's `clangarm64` package, at the same version as the
-  `ucrt64` one.
-
-The build runs on x86_64 and aarch64 Linux hosts alike, without compiling a
-toolchain.
 
 ## Notes
 
@@ -139,21 +119,6 @@ toolchain.
   touchscreen's or touchpad's report rate. The thread no longer spins while it
   waits out the 20 ms.
 
-- On aarch64 hosts the mingw gcc isn't in the binary cache, so the first
-  `nix develop` compiles it (two gcc builds). It is cached in the store after
-  that.
-- cache.nixos.org has no mingw/UCRT cross gcc for x86_64 either, so a machine
-  that only uses it compiles the toolchain once. weaselway.cachix.org has it:
-
-  ```sh
-  nix develop \
-    --extra-substituters https://weaselway.cachix.org \
-    --extra-trusted-public-keys weaselway.cachix.org-1:aN6jpdbl2M5QNsR3U8zx1G/R0jHIkYkvX15G9jxPiHU= \
-    -c ./build-freerdp.sh
-  ```
-
-  That needs a trusted nix user; otherwise add both to `nix.conf`.
-
 ## Frames over VAIL
 
 By default the client makes two GPU textures per window and shares them
@@ -221,9 +186,10 @@ artifact, `freerdp-amd64` and `freerdp-arm64`.
 [release.yml](.github/workflows/release.yml) does the same for a tag and
 attaches `freerdp-amd64-<tag>.zip` and `freerdp-arm64-<tag>.zip` to a
 release. weaselway's installer downloads them. Releases up to v1.8.2 have
-only an x86_64 `freerdp-<tag>.zip`. This repository has GitHub's immutable releases turned
-on, so a published tag name can never be used again; v1.6.0 is lost that
-way. Both use weaselway.cachix.org and push what
-they build to it (token in the `CACHIX_AUTH_TOKEN` secret), so the toolchain
-is not compiled on every run and the weaselway image build finds the client
-there. Pull requests from forks get no secrets and only read the cache.
+only an x86_64 `freerdp-<tag>.zip`. This repository has GitHub's immutable
+releases turned on, so a published tag name can never be used again; v1.6.0
+is lost that way.
+
+Both workflows push what they build to weaselway.cachix.org (token in the
+`CACHIX_AUTH_TOKEN` secret), where the weaselway image build finds the
+client. Pull requests from forks get no secrets and only read the cache.

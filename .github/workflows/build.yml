@@ -19,8 +19,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-26.04
-    # Minutes with a warm cache; a nixpkgs bump compiles the cross gcc again.
-    timeout-minutes: 120
+    # Both builds take minutes; the toolchain is prebuilt.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
