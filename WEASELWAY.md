@@ -215,12 +215,13 @@ through gfxredir as before.
 
 ## CI
 
-[build.yml](.github/workflows/build.yml) builds the package on pushes to
-`main` and on pull requests and uploads the client and its DLLs as an
-artifact.
+[build.yml](.github/workflows/build.yml) builds both packages on pushes to
+`main` and on pull requests and uploads each client with its DLLs as an
+artifact, `freerdp-amd64` and `freerdp-arm64`.
 [release.yml](.github/workflows/release.yml) does the same for a tag and
-attaches `freerdp-<tag>.zip`, for running the client without the weaselway
-image, to a release. This repository has GitHub's immutable releases turned
+attaches `freerdp-amd64-<tag>.zip` and `freerdp-arm64-<tag>.zip` to a
+release. weaselway's installer downloads them. Releases up to v1.8.2 have
+only an x86_64 `freerdp-<tag>.zip`. This repository has GitHub's immutable releases turned
 on, so a published tag name can never be used again; v1.6.0 is lost that
 way. Both use weaselway.cachix.org and push what
 they build to it (token in the `CACHIX_AUTH_TOKEN` secret), so the toolchain
