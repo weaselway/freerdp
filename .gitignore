@@ -3,3 +3,7 @@
 build
 checker
 abi-checker
+
+# nix build output links
+/result
+/result-*
