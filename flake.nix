@@ -32,10 +32,12 @@
           '';
         };
 
-      # The aarch64 toolchain. GCC has no aarch64-w64-mingw32 target, and
-      # nixpkgs' LLVM one (pkgsCross.ucrtAarch64) fails to build its
-      # compiler-rt. llvm-mingw is the usual toolchain for Windows on ARM; its
-      # Linux release runs once autoPatchelf points it at nixpkgs' libraries.
+      # The toolchain for both architectures. GCC has no aarch64-w64-mingw32
+      # target, and nixpkgs' LLVM one (pkgsCross.ucrtAarch64) fails to build
+      # its compiler-rt. llvm-mingw is the usual toolchain for Windows on ARM
+      # and targets x86_64 as well, with UCRT; its Linux release runs once
+      # autoPatchelf points it at nixpkgs' libraries. Being prebuilt, it also
+      # spares every machine without the binary cache a cross gcc build.
       llvmMingwVersion = "20261202";
       llvmMingwHashes = {
         aarch64-linux = "sha256-ss8gvF6MoqHJoVtNBgq43lHN5H30yY3T605/q3Vb9Lc=";
@@ -65,6 +67,30 @@
             runHook postInstall
           '';
         };
+
+      # build-freerdp.sh's TARGET_ARCH for each package and dev shell.
+      arches = {
+        x86_64 = {
+          suffix = "";
+          msys2Env = "clang64";
+        };
+        aarch64 = {
+          suffix = "-arm64";
+          msys2Env = "clangarm64";
+        };
+      };
+
+      # Tools that run on the build machine, for both the package and the
+      # dev shell.
+      buildTools = pkgs: [
+        (mkLlvmMingw pkgs)
+        (mkMingwEnv pkgs)
+        pkgs.cmake
+        pkgs.ninja
+        pkgs.pkg-config
+        pkgs.zstd
+        pkgs.unzip
+      ];
     in
     {
       # The Windows client, sdl-freerdp.exe with SDL3.dll and SDL3_ttf.dll next
@@ -73,60 +99,43 @@
       # and the dependency pins stay in one place: the SDL3, SDL3_ttf and
       # OpenSSL archives it would download are fetched here instead, at the
       # versions and hashes read out of the script, and unpacked where it
-      # looks for them.
+      # looks for them. A native stdenv: llvm-mingw brings its own compiler
+      # and sysroot.
       packages = forAllSystems (
         pkgs:
         let
           script = builtins.readFile ./build-freerdp.sh;
           pin = name: builtins.head (builtins.match ".*\n${name}=([^\n]*)\n.*" script);
           sdlUrl =
-            repo: name: version: kind:
-            "https://github.com/libsdl-org/${repo}/releases/download/release-${version}/${name}-devel-${version}-${kind}";
+            repo: name: version:
+            "https://github.com/libsdl-org/${repo}/releases/download/release-${version}/${name}-devel-${version}-VC.zip";
           sdl3Version = pin "SDL3_VERSION";
           sdl3TtfVersion = pin "SDL3_TTF_VERSION";
           opensslVersion = pin "OPENSSL_VERSION";
+          sdl3 = pkgs.fetchurl {
+            url = sdlUrl "SDL" "SDL3" sdl3Version;
+            sha256 = pin "SDL3_SHA256";
+          };
+          sdl3-ttf = pkgs.fetchurl {
+            url = sdlUrl "SDL_ttf" "SDL3_ttf" sdl3TtfVersion;
+            sha256 = pin "SDL3_TTF_SHA256";
+          };
 
           mkClient =
-            {
-              stdenv,
-              arch,
-              toolchain,
-              sdlDir,
-              sdlKind,
-              sdl3Hash,
-              sdl3TtfHash,
-              msys2Env,
-              msys2Package,
-              opensslHash,
-              outDir,
-            }:
+            arch:
             let
-              sdl3 = pkgs.fetchurl {
-                url = sdlUrl "SDL" "SDL3" sdl3Version sdlKind;
-                sha256 = sdl3Hash;
-              };
-              sdl3-ttf = pkgs.fetchurl {
-                url = sdlUrl "SDL_ttf" "SDL3_ttf" sdl3TtfVersion sdlKind;
-                sha256 = sdl3TtfHash;
-              };
+              inherit (arches.${arch}) suffix msys2Env;
               openssl = pkgs.fetchurl {
-                url = "https://mirror.msys2.org/mingw/${msys2Env}/mingw-w64-${msys2Package}-openssl-${opensslVersion}-any.pkg.tar.zst";
-                sha256 = opensslHash;
+                url = "https://mirror.msys2.org/mingw/${msys2Env}/mingw-w64-clang-${arch}-openssl-${opensslVersion}-any.pkg.tar.zst";
+                sha256 = pin "OPENSSL_SHA256_${arch}";
               };
             in
-            stdenv.mkDerivation {
-              pname = "sdl-freerdp-windows${nixpkgs.lib.optionalString (arch == "aarch64") "-arm64"}";
+            pkgs.stdenv.mkDerivation {
+              pname = "sdl-freerdp-windows${suffix}";
               version = "3-weaselway";
               src = self;
 
-              nativeBuildInputs = toolchain ++ [
-                (mkMingwEnv pkgs)
-                pkgs.cmake
-                pkgs.ninja
-                pkgs.pkg-config
-                pkgs.zstd
-                pkgs.unzip
-              ];
+              nativeBuildInputs = buildTools pkgs;
 
               TARGET_ARCH = arch;
 
@@ -139,13 +148,9 @@
               buildPhase = ''
                 runHook preBuild
 
-                mkdir -p ${sdlDir} build/openssl-${msys2Env}-${opensslVersion}
-                for f in ${sdl3} ${sdl3-ttf}; do
-                  case $f in
-                  *.zip) unzip -q $f -d ${sdlDir} ;;
-                  *) tar xf $f -C ${sdlDir} ;;
-                  esac
-                done
+                mkdir -p build/vc build/openssl-${msys2Env}-${opensslVersion}
+                unzip -q ${sdl3} -d build/vc
+                unzip -q ${sdl3-ttf} -d build/vc
                 tar xf ${openssl} -C build/openssl-${msys2Env}-${opensslVersion}
 
                 bash ./build-freerdp.sh
@@ -156,108 +161,51 @@
               installPhase = ''
                 runHook preInstall
                 # Executable, or WSL interop will not run it from the store.
-                install -Dm755 -t $out/bin ${outDir}/sdl-freerdp.exe
-                install -Dm644 -t $out/bin ${outDir}/SDL3.dll ${outDir}/SDL3_ttf.dll
+                install -Dm755 -t $out/bin build/${arch}/sdl-freerdp.exe
+                install -Dm644 -t $out/bin build/${arch}/SDL3.dll build/${arch}/SDL3_ttf.dll
                 runHook postInstall
               '';
             };
         in
         rec {
-          sdl-freerdp = mkClient {
-            inherit (pkgs.pkgsCross.ucrt64) stdenv;
-            arch = "x86_64";
-            toolchain = [ ];
-            sdlDir = "build";
-            sdlKind = "mingw.tar.gz";
-            sdl3Hash = pin "SDL3_SHA256";
-            sdl3TtfHash = pin "SDL3_TTF_SHA256";
-            msys2Env = "ucrt64";
-            msys2Package = "ucrt-x86_64";
-            opensslHash = pin "OPENSSL_SHA256";
-            outDir = "build";
-          };
-          # A native stdenv: llvm-mingw brings its own compiler and sysroot.
-          sdl-freerdp-arm64 = mkClient {
-            inherit (pkgs) stdenv;
-            arch = "aarch64";
-            toolchain = [ (mkLlvmMingw pkgs) ];
-            sdlDir = "build/vc";
-            sdlKind = "VC.zip";
-            sdl3Hash = pin "SDL3_VC_SHA256";
-            sdl3TtfHash = pin "SDL3_TTF_VC_SHA256";
-            msys2Env = "clangarm64";
-            msys2Package = "clang-aarch64";
-            opensslHash = pin "OPENSSL_ARM64_SHA256";
-            outDir = "build/aarch64";
-          };
+          sdl-freerdp = mkClient "x86_64";
+          sdl-freerdp-arm64 = mkClient "aarch64";
           default = sdl-freerdp;
         }
       );
 
+      # default builds for x86_64, arm64 for Windows on ARM.
       devShells = forAllSystems (
         pkgs:
         let
-          # Everything in here is built *for* Windows, *on* the build system.
-          # UCRT rather than msvcrt: build-freerdp.sh links MSYS2's ucrt64
-          # OpenSSL.
-          pkgsCross = pkgs.pkgsCross.ucrt64;
-          prefix = pkgsCross.stdenv.cc.targetPrefix;
+          mkDevShell =
+            arch:
+            pkgs.mkShell {
+              nativeBuildInputs =
+                buildTools pkgs
+                ++ [
+                  pkgs.file
+                  pkgs.git
+                  # build-freerdp.sh fetches the SDL3/SDL3_ttf zips and the
+                  # MSYS2 OpenSSL package itself.
+                  pkgs.curl
+                  pkgs.cacert
+                  pkgs.gnutar
+                ]
+                # wine only exists for x86 hosts.
+                ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isx86_64 pkgs.wine64;
 
-          mingw-env = mkMingwEnv pkgs;
+              TARGET_ARCH = arch;
+
+              shellHook = ''
+                echo "cross toolchain: $(${arch}-w64-mingw32-gcc --version | head -n1)"
+                echo "build with:      ./build-freerdp.sh (output in build/${arch})"
+              '';
+            };
         in
         {
-          default = pkgsCross.mkShell {
-            # Tools that run on the build platform. Taking them from `pkgs`
-            # rather than `pkgsCross` keeps them native.
-            nativeBuildInputs = [
-              mingw-env
-              pkgs.cmake
-              pkgs.ninja
-              pkgs.pkg-config
-              pkgs.file
-              pkgs.git
-
-              # build-freerdp.sh fetches the SDL3/SDL3_ttf mingw tarballs and
-              # the MSYS2 OpenSSL package itself.
-              pkgs.curl
-              pkgs.cacert
-              pkgs.gnutar
-              pkgs.gzip
-              pkgs.zstd
-            ]
-            # wine only exists for x86 hosts.
-            ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isx86_64 pkgs.wine64;
-
-            shellHook = ''
-              echo "cross toolchain: $(${prefix}cc --version | head -n1)"
-              echo "build with:      ./build-freerdp.sh"
-            '';
-          };
-
-          # Windows on ARM, with llvm-mingw; outputs land in build/aarch64.
-          arm64 = pkgs.mkShell {
-            nativeBuildInputs = [
-              (mkLlvmMingw pkgs)
-              mingw-env
-              pkgs.cmake
-              pkgs.ninja
-              pkgs.pkg-config
-              pkgs.file
-              pkgs.git
-              pkgs.curl
-              pkgs.cacert
-              pkgs.gnutar
-              pkgs.zstd
-              pkgs.unzip
-            ];
-
-            TARGET_ARCH = "aarch64";
-
-            shellHook = ''
-              echo "cross toolchain: $(aarch64-w64-mingw32-gcc --version | head -n1)"
-              echo "build with:      ./build-freerdp.sh"
-            '';
-          };
+          default = mkDevShell "x86_64";
+          arm64 = mkDevShell "aarch64";
         }
       );
     };

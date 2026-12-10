@@ -20,18 +20,16 @@ runs:
         extra_nix_config: |
           max-jobs = auto
 
-    # The same cache the weaselway image build uses. cache.nixos.org has no
-    # mingw/UCRT cross gcc, so without it every run would compile the
-    # toolchain first. Every path this job builds is pushed, which also puts
-    # the client where the image build and nixos-rebuild on a WSL machine
-    # find it.
+    # The cache the weaselway image build reads the client from. Every path
+    # this job builds is pushed, which also puts the client where
+    # nixos-rebuild on a WSL machine finds it.
     - uses: cachix/cachix-action@v17
       with:
         name: weaselway
         authToken: ${{ inputs.cachix-auth-token }}
 
-    # The arm64 build uses the prebuilt llvm-mingw, which runs on this x86
-    # runner too.
+    # llvm-mingw is prebuilt for x86_64 and aarch64 Linux, so this runs on
+    # either kind of runner.
     - name: Build sdl-freerdp.exe
       shell: bash
       run: |
