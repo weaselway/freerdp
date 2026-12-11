@@ -56,6 +56,7 @@
           buildInputs = [
             pkgs.stdenv.cc.cc.lib
             pkgs.zlib
+            pkgs.zstd
           ];
           dontConfigure = true;
           dontBuild = true;
@@ -64,6 +65,9 @@
           installPhase = ''
             runHook preInstall
             cp -a . $out
+            # The build needs no debugger, and the x86_64 release's lldb links
+            # ncurses, libxml2 and liblzma.
+            rm -f $out/bin/lldb* $out/lib/liblldb*
             runHook postInstall
           '';
         };
