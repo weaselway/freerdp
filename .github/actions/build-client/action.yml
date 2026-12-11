@@ -27,6 +27,9 @@ runs:
       with:
         name: weaselway
         authToken: ${{ inputs.cachix-auth-token }}
+        # Skip downloads (llvm-mingw, SDL and OpenSSL archives, sources) to
+        # keep the 5 GB cache for built paths.
+        pushFilter: '(-debug|-source|\.tar\.(xz|gz|zst)|\.zip)$'
 
     # llvm-mingw is prebuilt for x86_64 and aarch64 Linux, so this runs on
     # either kind of runner.
