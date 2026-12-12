@@ -39,7 +39,37 @@ typedef struct
 	UINT32 refresh_mhz[WWDISPLAY_MAX_MONITORS]; /* 0 until the client knows it */
 	UINT32 vail_flags;
 	UINT32 cursor_flags;
+	BOOL hdr_known[WWDISPLAY_MAX_MONITORS];
+	WWDISPLAY_HDR_INFO hdr[WWDISPLAY_MAX_MONITORS];
 } WWDISPLAY_PLUGIN;
+
+/* Under the lock. */
+static UINT wwdisplay_send_hdr_info(WWDISPLAY_PLUGIN* ww, UINT16 monitor)
+{
+	BYTE pdu[40];
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
+	const WWDISPLAY_HDR_INFO* info = &ww->hdr[monitor];
+
+	if (!ww->channel || !ww->hdr_known[monitor])
+		return CHANNEL_RC_OK;
+
+	Stream_Write_UINT16(s, WWDISPLAY_PDU_HDR_INFO);
+	Stream_Write_UINT16(s, monitor);
+	Stream_Write_UINT32(s, info->flags);
+	Stream_Write_UINT32(s, info->sdrWhite);
+	Stream_Write_UINT32(s, info->maxLuminance);
+	Stream_Write_UINT32(s, info->maxFullFrame);
+	Stream_Write_UINT32(s, info->minLuminance);
+	for (size_t i = 0; i < ARRAYSIZE(info->primaries); i++)
+		Stream_Write_UINT16(s, info->primaries[i]);
+
+	WLog_Print(ww->base.log, WLOG_DEBUG,
+	           "monitor %" PRIu16 ": HDR 0x%" PRIx32 ", SDR white %" PRIu32 " nits, peak %" PRIu32
+	           " nits",
+	           monitor, info->flags, info->sdrWhite, info->maxLuminance);
+	return ww->channel->Write(ww->channel, sizeof(pdu), pdu, nullptr);
+}
 
 /* Under the lock. */
 static UINT wwdisplay_send_cursor_caps(WWDISPLAY_PLUGIN* ww)
@@ -140,9 +170,16 @@ static UINT wwdisplay_on_data_received(IWTSVirtualChannelCallback* pChannelCallb
 		const INT32 y = Stream_Get_INT32(data);
 		const INT32 width = Stream_Get_INT32(data);
 		const INT32 height = Stream_Get_INT32(data);
+		UINT32 colorspace = 0;
+		UINT32 eotf = 0;
+		if (Stream_GetRemainingLength(data) >= 8)
+		{
+			colorspace = Stream_Get_UINT32(data);
+			eotf = Stream_Get_UINT32(data);
+		}
 		if (ww->context->VailPresent)
-			ww->context->VailPresent(ww->context, monitor, presentId, bufferId, x, y, width,
-			                         height);
+			ww->context->VailPresent(ww->context, monitor, presentId, bufferId, x, y, width, height,
+			                         colorspace, eotf);
 		return CHANNEL_RC_OK;
 	}
 
@@ -189,6 +226,8 @@ static UINT wwdisplay_on_open(IWTSVirtualChannelCallback* pChannelCallback)
 	UINT rc = CHANNEL_RC_OK;
 	for (UINT16 i = 0; (i < WWDISPLAY_MAX_MONITORS) && (rc == CHANNEL_RC_OK); i++)
 		rc = wwdisplay_send_refresh_rate(ww, i);
+	for (UINT16 i = 0; (i < WWDISPLAY_MAX_MONITORS) && (rc == CHANNEL_RC_OK); i++)
+		rc = wwdisplay_send_hdr_info(ww, i);
 	if (rc == CHANNEL_RC_OK)
 		rc = wwdisplay_send_vail_caps(ww);
 	if (rc == CHANNEL_RC_OK)
@@ -235,6 +274,29 @@ static UINT wwdisplay_set_refresh_rate(WwDisplayClientContext* context, UINT16 m
 	{
 		ww->refresh_mhz[monitor] = refresh_mhz;
 		rc = wwdisplay_send_refresh_rate(ww, monitor);
+	}
+	LeaveCriticalSection(&ww->lock);
+	return rc;
+}
+
+static UINT wwdisplay_set_hdr_info(WwDisplayClientContext* context, UINT16 monitor,
+                                   const WWDISPLAY_HDR_INFO* info)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(info);
+	WWDISPLAY_PLUGIN* ww = (WWDISPLAY_PLUGIN*)context->handle;
+	WINPR_ASSERT(ww);
+
+	if (monitor >= WWDISPLAY_MAX_MONITORS)
+		return ERROR_INVALID_PARAMETER;
+
+	UINT rc = CHANNEL_RC_OK;
+	EnterCriticalSection(&ww->lock);
+	if (!ww->hdr_known[monitor] || (memcmp(info, &ww->hdr[monitor], sizeof(*info)) != 0))
+	{
+		ww->hdr[monitor] = *info;
+		ww->hdr_known[monitor] = TRUE;
+		rc = wwdisplay_send_hdr_info(ww, monitor);
 	}
 	LeaveCriticalSection(&ww->lock);
 	return rc;
@@ -386,6 +448,7 @@ static UINT wwdisplay_plugin_initialize(GENERIC_DYNVC_PLUGIN* base,
 
 	context->handle = ww;
 	context->SetRefreshRate = wwdisplay_set_refresh_rate;
+	context->SetHdrInfo = wwdisplay_set_hdr_info;
 	context->SendPresentTiming = wwdisplay_send_present_timing;
 	context->SendVBlankPeriod = wwdisplay_send_vblank_period;
 	context->SetVail = wwdisplay_set_vail;
