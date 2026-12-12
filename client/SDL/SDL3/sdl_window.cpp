@@ -191,12 +191,11 @@ SdlWindow::SdlWindow(SdlWindow&& other) noexcept
       _periodSentSeq(other._periodSentSeq), _window(other._window),
       _videoOverlays(std::move(other._videoOverlays)), _renderer(other._renderer),
       _renderTarget(other._renderTarget), _gdiTexture(other._gdiTexture),
-      _overlayPainter(std::move(other._overlayPainter)),
-      _gdiTextureW(other._gdiTextureW), _gdiTextureH(other._gdiTextureH),
-      _initialW(other._initialW), _initialH(other._initialH), _displayID(other._displayID),
-      _offset_x(other._offset_x), _offset_y(other._offset_y), _monitor(other._monitor),
-      _monitorIndex(other._monitorIndex.load()),
-      _notificationText(std::move(other._notificationText)),
+      _overlayPainter(std::move(other._overlayPainter)), _gdiTextureW(other._gdiTextureW),
+      _gdiTextureH(other._gdiTextureH), _initialW(other._initialW), _initialH(other._initialH),
+      _displayID(other._displayID), _offset_x(other._offset_x), _offset_y(other._offset_y),
+      _monitor(other._monitor), _monitorIndex(other._monitorIndex.load()),
+      _sdrWhite(other._sdrWhite.load()), _notificationText(std::move(other._notificationText)),
       _notificationColor(other._notificationColor), _notification(std::move(other._notification)),
       _notificationChanged(other._notificationChanged),
       _notificationBottom(other._notificationBottom), _cursor(std::move(other._cursor))
@@ -491,10 +490,16 @@ void* SdlWindow::createShared(Uint64 id, int w, int h, Uint32 fourcc, Uint32 lui
 }
 
 bool SdlWindow::drawShared(Uint64 id, int w, int h, SDL_Point offset, const SDL_FPoint& scale,
-                           const std::vector<SDL_Rect>& rects)
+                           const std::vector<SDL_Rect>& rects, Uint32 colorspace, Uint32 eotf)
 {
 	if (!_presenter)
 		return false;
+#if defined(_WIN32)
+	_presenter->setColorTag(colorspace, eotf);
+#else
+	WINPR_UNUSED(colorspace);
+	WINPR_UNUSED(eotf);
+#endif
 	return presenterUpload(nullptr, id, w, h, offset, scale, rects);
 }
 
@@ -1092,6 +1097,7 @@ void SdlWindow::presenterPresent(const std::vector<SDL_Rect>& damage)
 	}
 	applyOverlay();
 	_presenter->setDamage(damage);
+	_presenter->setSdrWhite(_sdrWhite);
 	if (!_presenter->draw())
 		return;
 	const auto presentStart = SDL_GetTicksNS();
@@ -1276,6 +1282,11 @@ void SdlWindow::cursorPresent([[maybe_unused]] Uint64 nowNs, [[maybe_unused]] Ui
 		_presentCursorOnly = true;
 	markPresentPending(nowNs);
 #endif
+}
+
+void SdlWindow::setSdrWhite(float nits)
+{
+	_sdrWhite = nits;
 }
 
 bool SdlWindow::takeRedrawRequest()

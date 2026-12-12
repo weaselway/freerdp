@@ -68,6 +68,10 @@ class SdlD3D11Presenter
 	static constexpr auto poolSectionProperty = "freerdp.pool.section";
 	static constexpr auto poolOffsetProperty = "freerdp.pool.offset";
 	static constexpr auto poolSerialProperty = "freerdp.pool.serial";
+	/* SDL_Surface properties with the colour tag of its pixels, see
+	 * setColorTag(); 0 if not set. */
+	static constexpr auto colorspaceProperty = "freerdp.color.colorspace";
+	static constexpr auto eotfProperty = "freerdp.color.eotf";
 
 	/* Where an upload's pixels came from and who copied them. */
 	enum class UploadPath
@@ -121,6 +125,15 @@ class SdlD3D11Presenter
 	[[nodiscard]] bool uploadShared(Uint64 id, const std::vector<SDL_Rect>& rects,
 	                                UploadInfo* info = nullptr);
 	void dropShared(Uint64 id);
+
+	/* The colour tag of what the next draw() shows, as weaselway sends it in
+	 * WWDISPLAY_PDU_VAIL_PRESENT: EOTF 2 is PQ, colorspace 9 BT.2020, all
+	 * else sRGB. The swap chain's colour space follows it. upload() sets it
+	 * from the surface's properties. */
+	void setColorTag(Uint32 colorspace, Uint32 eotf);
+	/* The SDR white level of the monitor in nits: where the sRGB overlays'
+	 * white goes in a PQ swap chain. */
+	void setSdrWhite(float nits);
 
 	/* A Win32 HANDLE, signalled when the swap chain takes another frame. Every
 	 * present() has to be preceded by one successful wait on it. */

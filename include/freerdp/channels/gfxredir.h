@@ -63,6 +63,10 @@ extern "C"
 /* GFXREDIR_CREATE_BUFFER_PDU.format */
 #define GFXREDIR_BUFFER_PIXEL_FORMAT_XRGB_8888 1
 #define GFXREDIR_BUFFER_PIXEL_FORMAT_ARGB_8888 2
+/* weaselway's own, for HDR: the DWORD holds 10 bits each of red (lowest),
+ * green and blue in BT.2020, with the PQ curve or gamma 2.2. */
+#define WW_GFXREDIR_FORMAT_2101010_PQ_2020 0x57570001
+#define WW_GFXREDIR_FORMAT_2101010_G22_2020 0x57570002
 
 /* GFXREDIR_PRESENT_BUFFER_PDU.numOpaqueRects */
 #define GFXREDIR_MAX_OPAQUE_RECTS 0x10
