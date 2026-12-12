@@ -356,10 +356,16 @@ void sdlDispContext::initRefreshRate(WwDisplayClientContext* ww)
 	                         { static_cast<sdlDispContext*>(self)->updateRefreshRate(); }, this,
 	                         false))
 		WLog_WARN(TAG, "cannot query the refresh rate: %s", SDL_GetError());
+#if defined(_WIN32)
+	if (!_hdrTimer)
+		_hdrTimer = SDL_AddTimer(1000, sdlDispContext::OnHdrTimer, this);
+#endif
 }
 
 void sdlDispContext::uninitRefreshRate()
 {
+	SDL_RemoveTimer(_hdrTimer);
+	_hdrTimer = 0;
 	_ww = nullptr;
 	SdlWindow::setPresentTimingChannel(nullptr);
 }
@@ -372,7 +378,55 @@ void sdlDispContext::updateRefreshRate()
 	if (!ww)
 		return;
 	for (auto& window : _sdl->windows())
+	{
 		updateRefreshRate(ww, window.second);
+		updateHdrInfo(ww, window.second);
+	}
+}
+
+Uint32 sdlDispContext::OnHdrTimer(void* param, [[maybe_unused]] SDL_TimerID timerID,
+                                  Uint32 interval)
+{
+	if (!SDL_RunOnMainThread(
+	        [](void* self) { static_cast<sdlDispContext*>(self)->updateHdrInfo(); }, param, false))
+		WLog_WARN(TAG, "cannot query the HDR state: %s", SDL_GetError());
+	return interval;
+}
+
+void sdlDispContext::updateHdrInfo()
+{
+	auto ww = _ww.load();
+	if (!ww)
+		return;
+	for (auto& window : _sdl->windows())
+		updateHdrInfo(ww, window.second);
+}
+
+void sdlDispContext::updateHdrInfo([[maybe_unused]] WwDisplayClientContext* ww,
+                                   [[maybe_unused]] SdlWindow& window)
+{
+#if defined(_WIN32)
+	/* A window on the edge between two screens would switch back and forth. */
+	if (auto it = _moved.find(window.id()); it != _moved.end())
+	{
+		if (SDL_GetTicks() - it->second < 300)
+			return;
+		_moved.erase(it);
+	}
+
+	auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+	    SDL_GetWindowProperties(window.window()), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+	WWDISPLAY_HDR_INFO info = {};
+	if (!hwnd || !sdl_win32_hdr_info(hwnd, &info))
+		return;
+	/* Only the presenter can show HDR frames. */
+	if (!window.hasPresenter())
+		info.flags &= ~WWDISPLAY_HDR_ON;
+	window.setSdrWhite(static_cast<float>(info.sdrWhite));
+	const auto rc = ww->SetHdrInfo(ww, window.monitorIndex(), &info);
+	if (rc != CHANNEL_RC_OK)
+		WLog_WARN(TAG, "sending the HDR state failed: 0x%08" PRIx32, rc);
+#endif
 }
 
 void sdlDispContext::updateRefreshRate(WwDisplayClientContext* ww, const SdlWindow& w)
@@ -459,6 +513,9 @@ bool sdlDispContext::handleEvent(const SDL_WindowEvent& ev)
 
 	switch (ev.type)
 	{
+		case SDL_EVENT_WINDOW_MOVED:
+			_moved[ev.windowID] = SDL_GetTicks();
+			break;
 		case SDL_EVENT_WINDOW_SHOWN:
 		case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
 			updateRefreshRate();
@@ -626,4 +683,5 @@ sdlDispContext::~sdlDispContext()
 	PubSub_UnsubscribeActivated(pubSub, sdlDispContext::OnActivated);
 	PubSub_UnsubscribeGraphicsReset(pubSub, sdlDispContext::OnGraphicsReset);
 	SDL_RemoveTimer(_timer);
+	SDL_RemoveTimer(_hdrTimer);
 }
