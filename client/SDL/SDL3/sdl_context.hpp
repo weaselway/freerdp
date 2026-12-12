@@ -254,7 +254,8 @@ class SdlContext
 	void vailClose();
 	void vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UINT32 height, UINT32 format,
 	                UINT32 luidLow, INT32 luidHigh);
-	void vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId, const SDL_Rect& rect);
+	void vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId, const SDL_Rect& rect,
+	                 UINT32 colorspace, UINT32 eotf);
 
 	/* /sdl-draw-cursor (WEASELWAY.md): the presenters draw the guest's cursor
 	 * where Weaselway::Display's CURSOR_POSITION puts it, instead of Windows
@@ -485,6 +486,8 @@ class SdlContext
 		/* The newest present came over VAIL, from this buffer. */
 		bool vail = false;
 		UINT64 vailBufferId = 0;
+		UINT32 vailColorspace = 0; /* its colour tag */
+		UINT32 vailEotf = 0;
 	};
 
 	/* A VAIL texture's NT handle, kept open while the guest may use it. */

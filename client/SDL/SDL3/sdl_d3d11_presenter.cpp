@@ -104,14 +104,33 @@ namespace
 
 	/* The texture over a rounded box over its shadow, all premultiplied, so
 	 * fading scales all four channels. Laid out like OverlayParams. The box is
-	 * antialiased over one pixel, the shadow fades out over the blur. */
+	 * antialiased over one pixel, the shadow fades out over the blur.
+	 *
+	 * The overlays are sRGB. For a swap chain in another colour space
+	 * (OverlayParams::mode) output() converts them: BT.709 to BT.2020 in
+	 * linear light, then PQ with sRGB white at sdrWhite nits, or gamma 2.2. */
 	const char overlayShader[] =
 	    "Texture2D tex : register(t0);\n"
 	    "SamplerState smp : register(s0);\n"
 	    "cbuffer params : register(b0) {\n"
 	    "  float alpha; float boxAlpha; float shadowAlpha; float radius;\n"
-	    "  float4 box; float3 color; float blur; float drop; float2 size;\n"
+	    "  float4 box; float3 color; float blur; float drop; float2 size; float mode;\n"
+	    "  float sdrWhite;\n"
 	    "};\n"
+	    "static const float3x3 bt709to2020 = {\n"
+	    "  0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956 };\n"
+	    "float4 output(float4 c) {\n"
+	    "  if (mode == 0 || c.a <= 0) return c;\n"
+	    "  float3 v = saturate(c.rgb / c.a);\n"
+	    "  if (mode == 1) v = v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);\n"
+	    "  else v = pow(v, 2.2);\n"
+	    "  v = mul(bt709to2020, v);\n"
+	    "  if (mode == 1) {\n"
+	    "    float3 y = pow(max(v * sdrWhite / 10000, 0), 0.1593017578125);\n"
+	    "    v = pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);\n"
+	    "  } else v = pow(max(v, 0), 1 / 2.2);\n"
+	    "  return float4(v * c.a, c.a);\n"
+	    "}\n"
 	    "float dist(float2 p) {\n"
 	    "  float2 q = abs(p - box.xy - box.zw / 2) - (box.zw / 2 - radius);\n"
 	    "  return length(max(q, 0)) + min(max(q.x, q.y), 0) - radius;\n"
@@ -123,7 +142,7 @@ namespace
 	    "  float shadow = shadowAlpha * s * s * (3 - 2 * s);\n"
 	    "  float4 under = float4(color * b, b + shadow * (1 - b));\n"
 	    "  float4 t = tex.Sample(smp, uv);\n"
-	    "  return (t + (1 - t.a) * under) * alpha;\n"
+	    "  return output((t + (1 - t.a) * under) * alpha);\n"
 	    "}\n";
 
 	/* Alpha is forced: the X in BGRX is not guaranteed to be 0xff. */
@@ -177,6 +196,8 @@ namespace
 			case SDL_PIXELFORMAT_RGBA32:
 			case SDL_PIXELFORMAT_RGBX32:
 				return DXGI_FORMAT_R8G8B8A8_UNORM;
+			case SDL_PIXELFORMAT_ABGR2101010:
+				return DXGI_FORMAT_R10G10B10A2_UNORM;
 			default:
 				return DXGI_FORMAT_UNKNOWN;
 		}
@@ -249,6 +270,18 @@ struct SdlD3D11Presenter::Impl
 	ComPtr<ID3D11Device> device;
 	ComPtr<ID3D11DeviceContext> context;
 	ComPtr<IDXGISwapChain2> swapChain;
+	ComPtr<IDXGISwapChain3> swapChain3;
+
+	/* The colour tag of the frame shown next (see setColorTag()), the swap
+	 * chain's colour space, false when it has to be set again, and the
+	 * spaces already found unsupported. */
+	Uint32 tagColorspace = 0;
+	Uint32 tagEotf = 0;
+	float sdrWhite = 80.0f;
+	DXGI_COLOR_SPACE_TYPE space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+	bool spaceSet = false;
+	std::vector<DXGI_COLOR_SPACE_TYPE> unsupported;
+	void applyColorSpace();
 	ComPtr<ID3D11RenderTargetView> backBuffer;
 	ComPtr<ID3D11VertexShader> vs;
 	ComPtr<ID3D11PixelShader> ps;
@@ -268,9 +301,11 @@ struct SdlD3D11Presenter::Impl
 		float blur = 1.0f;
 		float drop = 0.0f;
 		std::array<float, 2> size = { 1.0f, 1.0f };
-		float pad = 0.0f;
+		float mode = 0.0f; /* 0 sRGB, 1 PQ, 2 gamma 2.2 BT.2020; see overlayShader */
+		float sdrWhite = 80.0f;
+		std::array<float, 3> pad = {};
 	};
-	static_assert(sizeof(OverlayParams) == 64);
+	static_assert(sizeof(OverlayParams) == 80);
 	struct Overlay
 	{
 		ComPtr<ID3D11ShaderResourceView> view;
@@ -957,6 +992,8 @@ void SdlD3D11Presenter::Impl::release()
 	ps.reset();
 	vs.reset();
 	backBuffer.reset();
+	swapChain3.reset();
+	spaceSet = false;
 	swapChain.reset();
 	context.reset();
 	device.reset();
@@ -1065,6 +1102,8 @@ bool SdlD3D11Presenter::Impl::init()
 		return false;
 	if (failed(swapChain1->QueryInterface(IID_PPV_ARGS(swapChain.put())), "IDXGISwapChain2"))
 		return false;
+	/* Without it, everything stays sRGB. */
+	(void)swapChain1->QueryInterface(IID_PPV_ARGS(swapChain3.put()));
 
 	/* SDL owns the window, including alt+enter. */
 	(void)factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
@@ -1186,7 +1225,43 @@ bool SdlD3D11Presenter::Impl::resizeIfNeeded()
 	backBuffer.reset();
 	if (failed(swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, swapFlags), "ResizeBuffers"))
 		return false;
+	spaceSet = false;
 	return createBackBufferView();
+}
+
+void SdlD3D11Presenter::Impl::applyColorSpace()
+{
+	/* weaselway's tags, as dxgdrm has them: EOTF 2 is PQ, colorspace 9
+	 * BT.2020. Windows has no colour space for BT.2020 with sRGB's curve. */
+	auto wanted = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+	if (tagEotf == 2)
+		wanted = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+	else if ((tagColorspace == 9) && (tagEotf == 0))
+		wanted = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020;
+	if (!swapChain3 || (spaceSet && (wanted == space)))
+		return;
+
+	UINT support = 0;
+	if (wanted != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 &&
+	    (FAILED(swapChain3->CheckColorSpaceSupport(wanted, &support)) ||
+	     !(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)))
+	{
+		if (std::find(unsupported.begin(), unsupported.end(), wanted) == unsupported.end())
+		{
+			SDL_LogWarn(SDL_LOG_CATEGORY_RENDER,
+			            "d3d11 presenter: colour space %d not supported, staying sRGB", wanted);
+			unsupported.push_back(wanted);
+		}
+		wanted = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+		if (spaceSet && (wanted == space))
+			return;
+	}
+	if (failed(swapChain3->SetColorSpace1(wanted), "SetColorSpace1"))
+		return;
+	if (!spaceSet || (wanted != space))
+		SDL_LogInfo(SDL_LOG_CATEGORY_RENDER, "d3d11 presenter: colour space %d", wanted);
+	space = wanted;
+	spaceSet = true;
 }
 
 bool SdlD3D11Presenter::Impl::ensureFrame(int w, int h, DXGI_FORMAT format, bool& recreated)
@@ -1297,6 +1372,10 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 		return false;
 	}
 
+	const auto props = SDL_GetSurfaceProperties(surface);
+	setColorTag(static_cast<Uint32>(SDL_GetNumberProperty(props, colorspaceProperty, 0)),
+	            static_cast<Uint32>(SDL_GetNumberProperty(props, eotfProperty, 0)));
+
 	/* Nothing to draw into until the device is back; not the caller's problem. */
 	if (_impl->lost && !_impl->recover())
 		return true;
@@ -1315,7 +1394,6 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 
 	const size_t bpp = 4;
 	const auto copied = rectBytes(clipped);
-	const auto props = SDL_GetSurfaceProperties(surface);
 	auto section = SDL_GetPointerProperty(props, poolSectionProperty, nullptr);
 	if (info)
 		*info = { copied, section ? UploadPath::sectionCpu : UploadPath::cpu };
@@ -1611,6 +1689,17 @@ bool SdlD3D11Presenter::takeRedrawRequest()
 	return redraw;
 }
 
+void SdlD3D11Presenter::setColorTag(Uint32 colorspace, Uint32 eotf)
+{
+	_impl->tagColorspace = colorspace;
+	_impl->tagEotf = eotf;
+}
+
+void SdlD3D11Presenter::setSdrWhite(float nits)
+{
+	_impl->sdrWhite = nits;
+}
+
 bool SdlD3D11Presenter::draw()
 {
 	if (_impl->lost)
@@ -1620,6 +1709,7 @@ bool SdlD3D11Presenter::draw()
 		_impl->checkLost();
 		return false;
 	}
+	_impl->applyColorSpace();
 
 	auto context = _impl->context.get();
 	auto target = _impl->backBuffer.get();
@@ -1654,9 +1744,16 @@ bool SdlD3D11Presenter::draw()
 	context->Draw(3, 0);
 
 	auto params = _impl->overlayParams.get();
+	float mode = 0.0f;
+	if (_impl->space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+		mode = 1.0f;
+	else if (_impl->space == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020)
+		mode = 2.0f;
 	const auto setParams = [&](Impl::OverlayParams data, float alpha)
 	{
 		data.alpha = alpha;
+		data.mode = mode;
+		data.sdrWhite = _impl->sdrWhite;
 		context->UpdateSubresource(params, 0, nullptr, &data, 0, 0);
 		context->PSSetConstantBuffers(0, 1, &params);
 	};

@@ -1325,7 +1325,7 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 		if (vail)
 		{
 			if (!window.drawShared(vailId, vail->width, vail->height, { 0, 0 }, _localScale,
-			                       sharedRects))
+			                       sharedRects, target->vailColorspace, target->vailEotf))
 				vailDropTarget(*target, 1);
 		}
 		else if (!window.drawScaledRects(surface, _localScale,
@@ -1335,7 +1335,7 @@ bool SdlContext::uploadToWindow(SdlWindow& window, const std::vector<SDL_Rect>& 
 	else if (vail)
 	{
 		if (!window.drawShared(vailId, vail->width, vail->height, { 0, 0 }, { 1.0f, 1.0f },
-		                       sharedRects))
+		                       sharedRects, target->vailColorspace, target->vailEotf))
 			vailDropTarget(*target, 1);
 	}
 	else
@@ -2774,6 +2774,9 @@ static SDL_PixelFormat gfxRedirPixelFormat(UINT32 format)
 			return SDL_PIXELFORMAT_BGRA32;
 		case GFXREDIR_BUFFER_PIXEL_FORMAT_XRGB_8888:
 			return SDL_PIXELFORMAT_BGRX32;
+		case WW_GFXREDIR_FORMAT_2101010_PQ_2020:
+		case WW_GFXREDIR_FORMAT_2101010_G22_2020:
+			return SDL_PIXELFORMAT_ABGR2101010;
 		default:
 			return SDL_PIXELFORMAT_UNKNOWN;
 	}
@@ -2844,6 +2847,17 @@ bool SdlContext::gfxRedirQueuePresent(GfxRedirClientContext* redir,
 		buffer.stride = stride;
 		buffer.format = format;
 	}
+#if defined(_WIN32)
+	{
+		/* Both 10-bit formats make the same SDL format, so a buffer id can
+		 * change its tag without a new surface. */
+		const auto props = SDL_GetSurfaceProperties(buffer.surface.get());
+		const auto pq = (mapping.format == WW_GFXREDIR_FORMAT_2101010_PQ_2020);
+		const auto bt2020 = pq || (mapping.format == WW_GFXREDIR_FORMAT_2101010_G22_2020);
+		(void)SDL_SetNumberProperty(props, SdlD3D11Presenter::colorspaceProperty, bt2020 ? 9 : 0);
+		(void)SDL_SetNumberProperty(props, SdlD3D11Presenter::eotfProperty, pq ? 2 : 0);
+	}
+#endif
 
 	/* Clip to the buffer; the server's target size can lead the buffer by a
 	 * frame around a resize. */
@@ -3020,10 +3034,10 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 	};
 	ww->VailPresent = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
 	                     UINT64 bufferId, INT32 x, INT32 y, INT32 width, INT32 height,
-	                     [[maybe_unused]] UINT32 colorspace, [[maybe_unused]] UINT32 eotf)
+	                     UINT32 colorspace, UINT32 eotf)
 	{
 		static_cast<SdlContext*>(context->custom)
-		    ->vailPresent(monitor, presentId, bufferId, { x, y, width, height });
+		    ->vailPresent(monitor, presentId, bufferId, { x, y, width, height }, colorspace, eotf);
 	};
 	{
 		std::unique_lock lock(_critical);
@@ -3268,7 +3282,7 @@ void SdlContext::vailMakeBuffers(SdlWindow& window)
 }
 
 void SdlContext::vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId,
-                             const SDL_Rect& rect)
+                             const SDL_Rect& rect, UINT32 colorspace, UINT32 eotf)
 {
 	std::unique_lock lock(_critical);
 	auto ww = _vail;
@@ -3295,6 +3309,8 @@ void SdlContext::vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId,
 	auto& target = _gfxRedirTargets[monitor];
 	target.vail = true;
 	target.vailBufferId = bufferId;
+	target.vailColorspace = colorspace;
+	target.vailEotf = eotf;
 	target.dirty.push_back(clipped);
 	const auto queuedAtNS = SDL_GetTicksNS();
 	target.pending.push_back({ monitor, presentId, GetTickCount64(), queuedAtNS, true });

@@ -104,8 +104,11 @@ class SdlWindow
 	 * SdlD3D11Presenter::createShared()). */
 	[[nodiscard]] void* createShared(Uint64 id, int w, int h, Uint32 fourcc, Uint32 luidLow,
 	                                 Sint32 luidHigh);
+	/* colorspace and eotf: the frame's colour tag, see
+	 * SdlD3D11Presenter::setColorTag(). */
 	[[nodiscard]] bool drawShared(Uint64 id, int w, int h, SDL_Point offset,
-	                              const SDL_FPoint& scale, const std::vector<SDL_Rect>& rects);
+	                              const SDL_FPoint& scale, const std::vector<SDL_Rect>& rects,
+	                              Uint32 colorspace, Uint32 eotf);
 	void dropShared(Uint64 id);
 	[[nodiscard]] void* copyHandle() const;
 	[[nodiscard]] bool presentPending() const;
@@ -114,6 +117,9 @@ class SdlWindow
 	/* True once after the presenter lost what it had drawn (device lost) and
 	 * needs the whole desktop again. */
 	[[nodiscard]] bool takeRedrawRequest();
+	/* From any thread: the SDR white level in nits of the monitor the window
+	 * is on, for the presenter's overlays in HDR. */
+	void setSdrWhite(float nits);
 
 	/* /sdl-draw-cursor, from any thread: the guest's cursor image (BGRA32 with
 	 * premultiplied alpha, nullptr for none) and its hotspot; where the hotspot
@@ -436,6 +442,7 @@ class SdlWindow
 	Sint32 _offset_y = 0;
 	rdpMonitor _monitor{};
 	std::atomic<UINT16> _monitorIndex = 0; /* read by the render thread */
+	std::atomic<float> _sdrWhite = 80.0f;  /* see setSdrWhite() */
 
 	std::string _notificationText; /* SDL thread */
 	Uint32 _notificationColor = notificationColor; /* SDL thread */
