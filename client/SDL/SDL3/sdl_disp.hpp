@@ -19,6 +19,7 @@
 #pragma once
 
 #include <atomic>
+#include <map>
 #include <vector>
 
 #include <freerdp/types.h>
@@ -74,6 +75,8 @@ class sdlDispContext
 
 	void updateRefreshRate();
 	void updateRefreshRate(WwDisplayClientContext* ww, const SdlWindow& window);
+	void updateHdrInfo();
+	void updateHdrInfo(WwDisplayClientContext* ww, SdlWindow& window);
 
 	[[nodiscard]] bool updateMonitor(SDL_WindowID id);
 	[[nodiscard]] bool updateMonitors(SDL_EventType type, SDL_DisplayID displayID);
@@ -84,6 +87,8 @@ class sdlDispContext
 	static void OnActivated(void* context, const ActivatedEventArgs* e);
 	static void OnGraphicsReset(void* context, const GraphicsResetEventArgs* e);
 	[[nodiscard]] static Uint32 SDLCALL OnTimer(void* param, SDL_TimerID timerID, Uint32 interval);
+	[[nodiscard]] static Uint32 SDLCALL OnHdrTimer(void* param, SDL_TimerID timerID,
+	                                               Uint32 interval);
 
 	SdlContext* _sdl = nullptr;
 	DispClientContext* _disp = nullptr;
@@ -96,4 +101,8 @@ class sdlDispContext
 	SDL_TimerID _timer = 0;
 	unsigned _timer_retries = 0;
 	std::vector<DISPLAY_CONTROL_MONITOR_LAYOUT> _last_sent_layout;
+	/* Polls the HDR state: Windows sends no event when it changes. */
+	SDL_TimerID _hdrTimer = 0;
+	/* When each window last moved, in SDL ticks. */
+	std::map<SDL_WindowID, Uint64> _moved;
 };

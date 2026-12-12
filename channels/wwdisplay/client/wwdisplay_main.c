@@ -64,7 +64,7 @@ static UINT wwdisplay_send_hdr_info(WWDISPLAY_PLUGIN* ww, UINT16 monitor)
 	for (size_t i = 0; i < ARRAYSIZE(info->primaries); i++)
 		Stream_Write_UINT16(s, info->primaries[i]);
 
-	WLog_Print(ww->base.log, WLOG_DEBUG,
+	WLog_Print(ww->base.log, WLOG_INFO,
 	           "monitor %" PRIu16 ": HDR 0x%" PRIx32 ", SDR white %" PRIu32 " nits, peak %" PRIu32
 	           " nits",
 	           monitor, info->flags, info->sdrWhite, info->maxLuminance);
