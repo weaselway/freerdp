@@ -33,6 +33,11 @@ extern "C"
 	typedef UINT (*pcWwDisplaySetRefreshRate)(WwDisplayClientContext* context, UINT16 monitor,
 	                                          UINT32 refresh_mhz);
 
+	/* Remembers the HDR info of a monitor (< WWDISPLAY_MAX_MONITORS) and sends
+	 * it like the refresh rate, when it changes. */
+	typedef UINT (*pcWwDisplaySetHdrInfo)(WwDisplayClientContext* context, UINT16 monitor,
+	                                      const WWDISPLAY_HDR_INFO* info);
+
 	/* Sends WWDISPLAY_PDU_PRESENT_TIMING if the server has the channel open;
 	 * otherwise it is dropped. */
 	typedef UINT (*pcWwDisplaySendPresentTiming)(WwDisplayClientContext* context, UINT16 monitor,
@@ -75,7 +80,8 @@ extern "C"
 	                                      UINT32 format, UINT32 luidLow, INT32 luidHigh);
 	typedef void (*pcWwDisplayVailPresent)(WwDisplayClientContext* context, UINT16 monitor,
 	                                       UINT64 presentId, UINT64 bufferId, INT32 x, INT32 y,
-	                                       INT32 width, INT32 height);
+	                                       INT32 width, INT32 height, UINT32 colorspace,
+	                                       UINT32 eotf);
 
 	struct s_wwdisplay_client_context
 	{
@@ -94,6 +100,7 @@ extern "C"
 		pcWwDisplaySetCursorCaps SetCursorCaps;
 		pcWwDisplayCursorCaps CursorCaps;
 		pcWwDisplayCursorPosition CursorPosition;
+		pcWwDisplaySetHdrInfo SetHdrInfo;
 	};
 
 #ifdef __cplusplus

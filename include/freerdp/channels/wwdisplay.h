@@ -72,10 +72,12 @@
  * Token 0: it could not be made or shared.
  *
  * WWDISPLAY_PDU_VAIL_PRESENT, from the server: UINT64 presentId, UINT64
- * bufferId (generation << 8 | index), INT32 x, y, width, height. Show that
- * texture, whose part x, y, width, height changed. The ids are gfxredir's:
- * whichever of the two came last is newer. One is in flight at a time per
- * monitor.
+ * bufferId (generation << 8 | index), INT32 x, y, width, height, UINT32
+ * colorspace, UINT32 eotf. Show that texture, whose part x, y, width, height
+ * changed. Colorspace and EOTF say how to read its pixels, as dxgdrm's
+ * GET_FRAME has them: 0 and 0 sRGB, 9 and 2 HDR10 (PQ, BT.2020), 9 and 0
+ * BT.2020 with gamma 2.2. The ids are gfxredir's: whichever of the two came
+ * last is newer. One is in flight at a time per monitor.
  *
  * WWDISPLAY_PDU_VAIL_ACK: UINT64 presentId, UINT32 status. The client shows
  * that present's texture now and reads the monitor's other one no more, so
@@ -95,6 +97,12 @@
  * the client draws the cursor; the pointer image's hotspot goes there.
  * WWDISPLAY_CURSOR_FRAME_FOLLOWS: the same commit changed the picture, and a
  * frame for the monitor is on its way, which the cursor can wait for.
+ *
+ * WWDISPLAY_PDU_HDR_INFO: UINT32 flags, UINT32 SDR white level, peak and
+ * full-frame peak in nits, UINT32 minimum in 0.0001 nits, 8 x UINT16 red,
+ * green, blue and white x, y in 0.00002. What Windows reports for the monitor
+ * the client's window is on; WWDISPLAY_HDR_ON, Windows HDR is on there. Sent
+ * when the channel opens and on every change.
  */
 #define WWDISPLAY_CHANNEL_NAME "wwdisplay"
 #define WWDISPLAY_DVC_CHANNEL_NAME "Weaselway::Display"
@@ -110,6 +118,7 @@
 #define WWDISPLAY_PDU_VBLANK_PERIOD 9
 #define WWDISPLAY_PDU_CURSOR_CAPS 10
 #define WWDISPLAY_PDU_CURSOR_POSITION 11
+#define WWDISPLAY_PDU_HDR_INFO 12
 
 #define WWDISPLAY_INHIBIT_SYSTEM 0x1
 #define WWDISPLAY_INHIBIT_DISPLAY 0x2
@@ -119,6 +128,19 @@
 #define WWDISPLAY_CURSOR_DRAWN 0x1         /* CURSOR_CAPS */
 #define WWDISPLAY_CURSOR_FRAME_FOLLOWS 0x1 /* CURSOR_POSITION */
 
+#define WWDISPLAY_HDR_ON 0x1 /* HDR_INFO */
+
 #define WWDISPLAY_MAX_MONITORS 16
+
+/* The body of WWDISPLAY_PDU_HDR_INFO. */
+typedef struct
+{
+	UINT32 flags; /* WWDISPLAY_HDR_* */
+	UINT32 sdrWhite;
+	UINT32 maxLuminance;
+	UINT32 maxFullFrame;
+	UINT32 minLuminance;
+	UINT16 primaries[8];
+} WWDISPLAY_HDR_INFO;
 
 #endif /* FREERDP_CHANNEL_WWDISPLAY_H */

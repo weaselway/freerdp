@@ -2906,7 +2906,8 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 		    ->vailTarget(monitor, generation, width, height, format, luidLow, luidHigh);
 	};
 	ww->VailPresent = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
-	                     UINT64 bufferId, INT32 x, INT32 y, INT32 width, INT32 height)
+	                     UINT64 bufferId, INT32 x, INT32 y, INT32 width, INT32 height,
+	                     [[maybe_unused]] UINT32 colorspace, [[maybe_unused]] UINT32 eotf)
 	{
 		static_cast<SdlContext*>(context->custom)
 		    ->vailPresent(monitor, presentId, bufferId, { x, y, width, height });
