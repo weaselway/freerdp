@@ -1047,7 +1047,9 @@ bool SdlD3D11Presenter::Impl::init()
 		swapFlags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
 	DXGI_SWAP_CHAIN_DESC1 desc = {};
-	desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	/* 10 bits, so that 10-bit and HDR frames keep their precision; it costs
+	 * nothing against 8 bits and still scans out directly. */
+	desc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
 	desc.SampleDesc.Count = 1;
 	desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 	desc.BufferCount = 2;
