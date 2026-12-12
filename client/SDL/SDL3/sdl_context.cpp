@@ -2900,10 +2900,10 @@ void SdlContext::vailOpen(WwDisplayClientContext* ww)
 
 	ww->custom = this;
 	ww->VailTarget = [](WwDisplayClientContext* context, UINT16 monitor, UINT32 generation,
-	                    UINT32 width, UINT32 height, UINT32, UINT32 luidLow, INT32 luidHigh)
+	                    UINT32 width, UINT32 height, UINT32 format, UINT32 luidLow, INT32 luidHigh)
 	{
 		static_cast<SdlContext*>(context->custom)
-		    ->vailTarget(monitor, generation, width, height, luidLow, luidHigh);
+		    ->vailTarget(monitor, generation, width, height, format, luidLow, luidHigh);
 	};
 	ww->VailPresent = [](WwDisplayClientContext* context, UINT16 monitor, UINT64 presentId,
 	                     UINT64 bufferId, INT32 x, INT32 y, INT32 width, INT32 height)
@@ -3065,9 +3065,8 @@ void SdlContext::vailClose()
 	}
 }
 
-/* The format is always DRM_FORMAT_ARGB8888, BGRA here. */
 void SdlContext::vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UINT32 height,
-                            UINT32 luidLow, INT32 luidHigh)
+                            UINT32 format, UINT32 luidLow, INT32 luidHigh)
 {
 #if defined(_WIN32)
 	{
@@ -3090,7 +3089,7 @@ void SdlContext::vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UIN
 		                                   { return r.monitor == monitor; }),
 		                    _vailRequests.end());
 		_vailRequests.push_back({ monitor, generation, static_cast<int>(width),
-		                          static_cast<int>(height), luidLow, luidHigh });
+		                          static_cast<int>(height), format, luidLow, luidHigh });
 	}
 	/* The window makes them on the render thread, where its presenter lives. */
 	(void)pushUpdate({ { 0, 0, 1, 1 } });
@@ -3119,8 +3118,8 @@ void SdlContext::vailMakeBuffers(SdlWindow& window)
 	for (UINT32 index = 0; index < 2; index++)
 	{
 		const UINT64 id = (UINT64{ request.generation } << 8) | index;
-		auto handle = window.createShared(id, request.width, request.height, request.luidLow,
-		                                  request.luidHigh);
+		auto handle = window.createShared(id, request.width, request.height, request.format,
+		                                  request.luidLow, request.luidHigh);
 		if (!handle)
 			WLog_Print(getWLog(), WLOG_WARN,
 			           "vail: monitor %" PRIu16 ": cannot make a %dx%d texture", request.monitor,

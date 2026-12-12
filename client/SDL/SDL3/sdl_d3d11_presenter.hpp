@@ -107,11 +107,13 @@ class SdlD3D11Presenter
 	[[nodiscard]] bool upload(SDL_Surface* surface, const std::vector<SDL_Rect>& rects,
 	                          UploadInfo* info = nullptr);
 
-	/* VAIL: a w x h BGRA texture for the WSL guest to draw into, on the
-	 * adapter with that LUID, kept as id until dropShared(). Returns an NT
-	 * handle to it, which the caller closes; nullptr if zero copy is off or
-	 * it cannot be made. */
-	[[nodiscard]] void* createShared(Uint64 id, int w, int h, Uint32 luidLow, Sint32 luidHigh);
+	/* VAIL: a w x h texture in DRM format fourcc (ARGB8888 or ABGR2101010)
+	 * for the WSL guest to draw into, on the adapter with that LUID, kept as
+	 * id until dropShared(). Returns an NT handle to it, which the caller
+	 * closes; nullptr if zero copy is off, the format is another, or it
+	 * cannot be made. */
+	[[nodiscard]] void* createShared(Uint64 id, int w, int h, Uint32 fourcc, Uint32 luidLow,
+	                                 Sint32 luidHigh);
 	/* Show texture id, whose rects (empty = everything) changed. One on our
 	 * adapter is drawn from as it is, one on another is copied. Either way
 	 * copyPending() is true until the texture shown before is no longer

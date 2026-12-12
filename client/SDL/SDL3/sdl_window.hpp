@@ -102,7 +102,8 @@ class SdlWindow
 	[[nodiscard]] bool copyPending() const;
 	/* With the presenter only: make a VAIL texture, draw it, let it go (see
 	 * SdlD3D11Presenter::createShared()). */
-	[[nodiscard]] void* createShared(Uint64 id, int w, int h, Uint32 luidLow, Sint32 luidHigh);
+	[[nodiscard]] void* createShared(Uint64 id, int w, int h, Uint32 fourcc, Uint32 luidLow,
+	                                 Sint32 luidHigh);
 	[[nodiscard]] bool drawShared(Uint64 id, int w, int h, SDL_Point offset,
 	                              const SDL_FPoint& scale, const std::vector<SDL_Rect>& rects);
 	void dropShared(Uint64 id);

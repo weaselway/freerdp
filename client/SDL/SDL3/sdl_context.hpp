@@ -248,8 +248,8 @@ class SdlContext
 	 * the window no longer reads the other texture. */
 	void vailOpen(WwDisplayClientContext* ww);
 	void vailClose();
-	void vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UINT32 height, UINT32 luidLow,
-	                INT32 luidHigh);
+	void vailTarget(UINT16 monitor, UINT32 generation, UINT32 width, UINT32 height, UINT32 format,
+	                UINT32 luidLow, INT32 luidHigh);
 	void vailPresent(UINT16 monitor, UINT64 presentId, UINT64 bufferId, const SDL_Rect& rect);
 
 	/* /sdl-draw-cursor (WEASELWAY.md): the presenters draw the guest's cursor
@@ -489,6 +489,7 @@ class SdlContext
 		UINT32 generation = 0;
 		int width = 0;
 		int height = 0;
+		UINT32 format = 0; /* DRM fourcc */
 		UINT32 luidLow = 0;
 		INT32 luidHigh = 0;
 	};

@@ -417,7 +417,7 @@ struct SdlD3D11Presenter::Impl
 	bool copyFromBuffer(ID3D12Resource* buffer, Uint64 offset, int pitch,
 	                    const std::vector<SDL_Rect>& rects, ID3D12Fence* waitFence,
 	                    UINT64 waitValue);
-	HANDLE createShared(Shared& entry, UINT w, UINT h, LUID luid);
+	HANDLE createShared(Shared& entry, UINT w, UINT h, DXGI_FORMAT format, LUID luid);
 	/* Back to drawing frame, with the shown texture's pixels if keep. */
 	void unshow(bool keep);
 	void listRemotes();
@@ -594,7 +594,8 @@ bool SdlD3D11Presenter::Impl::copyFromBuffer(ID3D12Resource* buffer, Uint64 offs
 	return endCopy(waitFence, waitValue);
 }
 
-HANDLE SdlD3D11Presenter::Impl::createShared(Shared& entry, UINT w, UINT h, LUID luid)
+HANDLE SdlD3D11Presenter::Impl::createShared(Shared& entry, UINT w, UINT h, DXGI_FORMAT format,
+                                             LUID luid)
 {
 	const auto same = [&luid](LUID other)
 	{ return (other.LowPart == luid.LowPart) && (other.HighPart == luid.HighPart); };
@@ -636,7 +637,7 @@ HANDLE SdlD3D11Presenter::Impl::createShared(Shared& entry, UINT w, UINT h, LUID
 	desc.Height = h;
 	desc.DepthOrArraySize = 1;
 	desc.MipLevels = 1;
-	desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	desc.Format = format;
 	desc.SampleDesc.Count = 1;
 	desc.Flags =
 	    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
@@ -1391,8 +1392,25 @@ bool SdlD3D11Presenter::upload(SDL_Surface* surface, const std::vector<SDL_Rect>
 	return true;
 }
 
-void* SdlD3D11Presenter::createShared(Uint64 id, int w, int h, Uint32 luidLow, Sint32 luidHigh)
+void* SdlD3D11Presenter::createShared(Uint64 id, int w, int h, Uint32 fourcc, Uint32 luidLow,
+                                      Sint32 luidHigh)
 {
+	/* DRM formats as DXGI ones: DRM names the order in a little-endian word,
+	 * DXGI the order in memory. */
+	constexpr Uint32 drmArgb8888 = 0x34325241;    /* 'AR24' */
+	constexpr Uint32 drmAbgr2101010 = 0x30334241; /* 'AB30' */
+	DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+	if (fourcc == drmArgb8888)
+		format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	else if (fourcc == drmAbgr2101010)
+		format = DXGI_FORMAT_R10G10B10A2_UNORM;
+	else
+	{
+		SDL_LogWarn(SDL_LOG_CATEGORY_RENDER,
+		            "d3d11 presenter: no VAIL texture in format 0x%08" SDL_PRIx32, fourcc);
+		return nullptr;
+	}
+
 	if (_impl->lost && !_impl->recover())
 		return nullptr;
 	if (!_impl->zeroCopy || (w <= 0) || (h <= 0))
@@ -1405,7 +1423,7 @@ void* SdlD3D11Presenter::createShared(Uint64 id, int w, int h, Uint32 luidLow, S
 
 	dropShared(id);
 	auto& entry = _impl->shared[id];
-	auto handle = _impl->createShared(entry, static_cast<UINT>(w), static_cast<UINT>(h),
+	auto handle = _impl->createShared(entry, static_cast<UINT>(w), static_cast<UINT>(h), format,
 	                                  LUID{ luidLow, luidHigh });
 	if (!handle)
 		_impl->shared.erase(id);
