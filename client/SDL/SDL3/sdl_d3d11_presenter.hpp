@@ -20,6 +20,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -134,6 +135,12 @@ class SdlD3D11Presenter
 	/* The SDR white level of the monitor in nits: where the sRGB overlays'
 	 * white goes in a PQ swap chain. */
 	void setSdrWhite(float nits);
+
+	/* For the stats overlay: the swap chain's colour space, and how Windows
+	 * showed the frames since the last call (composed by DWM, or scanned
+	 * out), counted from the first call on. */
+	[[nodiscard]] const char* colorSpaceName() const;
+	[[nodiscard]] std::string compositionMode();
 
 	/* A Win32 HANDLE, signalled when the swap chain takes another frame. Every
 	 * present() has to be preceded by one successful wait on it. */

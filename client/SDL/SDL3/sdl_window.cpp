@@ -1966,6 +1966,11 @@ bool SdlWindow::updateStats()
 		                   in, mbps, bpf, _gdiTextureW, _gdiTextureH, name ? name : "?",
 		                   (vsync != 0) ? " vsync" : "");
 		_statsText.emplace_back(buffer);
+#if defined(_WIN32)
+		if (_presenter)
+			_statsText.push_back(std::string("swap chain ") + _presenter->colorSpaceName() +
+			                     ", frames " + _presenter->compositionMode());
+#endif
 
 		/* Latency from the frame's arrival to its present, and how many frames
 		 * missed the first vblank after they arrived, and how many were

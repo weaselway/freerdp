@@ -281,6 +281,15 @@ struct SdlD3D11Presenter::Impl
 	DXGI_COLOR_SPACE_TYPE space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	bool spaceSet = false;
 	std::vector<DXGI_COLOR_SPACE_TYPE> unsupported;
+
+	/* How Windows showed the frames since compositionMode() was last asked,
+	 * by DXGI_FRAME_PRESENTATION_MODE, once it was asked. */
+	bool mediaStats = false;
+	ComPtr<IDXGISwapChainMedia> media;
+	UINT lastStatsPresent = 0;
+	std::array<Uint64, 4> modes{};
+	Uint64 noStats = 0;
+	void countCompositionMode();
 	void applyColorSpace();
 	ComPtr<ID3D11RenderTargetView> backBuffer;
 	ComPtr<ID3D11VertexShader> vs;
@@ -993,6 +1002,7 @@ void SdlD3D11Presenter::Impl::release()
 	vs.reset();
 	backBuffer.reset();
 	swapChain3.reset();
+	media.reset();
 	spaceSet = false;
 	swapChain.reset();
 	context.reset();
@@ -1700,6 +1710,58 @@ void SdlD3D11Presenter::setSdrWhite(float nits)
 	_impl->sdrWhite = nits;
 }
 
+const char* SdlD3D11Presenter::colorSpaceName() const
+{
+	switch (_impl->space)
+	{
+		case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020:
+			return "PQ";
+		case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020:
+			return "BT.2020";
+		default:
+			return "sRGB";
+	}
+}
+
+std::string SdlD3D11Presenter::compositionMode()
+{
+	/* Counted per present from now on: asked only now and then, DXGI
+	 * reports the statistics as disjoint. */
+	_impl->mediaStats = true;
+	static const std::array<const char*, 4> names = { "composed", "overlay", "direct", "failed" };
+	std::string text;
+	for (size_t i = 0; i < names.size(); i++)
+	{
+		if (_impl->modes[i] > 0)
+			text += std::string(text.empty() ? "" : " ") + names[i] + " " +
+			        std::to_string(_impl->modes[i]);
+	}
+	if (_impl->noStats > 0)
+		text += std::string(text.empty() ? "" : " ") + "no stats " + std::to_string(_impl->noStats);
+	_impl->modes.fill(0);
+	_impl->noStats = 0;
+	return text.empty() ? "-" : text;
+}
+
+void SdlD3D11Presenter::Impl::countCompositionMode()
+{
+	if (!media && FAILED(swapChain->QueryInterface(IID_PPV_ARGS(media.put()))))
+		return;
+	DXGI_FRAME_STATISTICS_MEDIA stats = {};
+	if (FAILED(media->GetFrameStatisticsMedia(&stats)))
+	{
+		noStats++;
+		return;
+	}
+	/* The statistics are of the last frame shown, which may be the same. */
+	if (stats.PresentCount == lastStatsPresent)
+		return;
+	lastStatsPresent = stats.PresentCount;
+	const auto mode = static_cast<size_t>(stats.CompositionMode);
+	if (mode < modes.size())
+		modes[mode]++;
+}
+
 bool SdlD3D11Presenter::draw()
 {
 	if (_impl->lost)
@@ -1851,7 +1913,11 @@ bool SdlD3D11Presenter::present()
 	const auto hr = _impl->swapChain->Present(interval, flags);
 	/* Occluded and friends are success codes. */
 	if (!failed(hr, "Present"))
+	{
+		if (_impl->mediaStats)
+			_impl->countCompositionMode();
 		return true;
+	}
 	_impl->checkLost();
 	return false;
 }
