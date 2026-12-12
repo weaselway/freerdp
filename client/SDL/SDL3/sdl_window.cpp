@@ -498,11 +498,12 @@ bool SdlWindow::drawRect(SDL_Surface* surface, SDL_Point offset, const SDL_Rect&
 	return blit(surface, srcRect, dstRect);
 }
 
-void* SdlWindow::createShared(Uint64 id, int w, int h, Uint32 luidLow, Sint32 luidHigh)
+void* SdlWindow::createShared(Uint64 id, int w, int h, Uint32 fourcc, Uint32 luidLow,
+                              Sint32 luidHigh)
 {
 #if defined(_WIN32)
 	if (_presenter)
-		return _presenter->createShared(id, w, h, luidLow, luidHigh);
+		return _presenter->createShared(id, w, h, fourcc, luidLow, luidHigh);
 #endif
 	return nullptr;
 }
