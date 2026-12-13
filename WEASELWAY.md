@@ -178,6 +178,29 @@ WSL VM, or without the Direct3D 11 presenter's zero-copy path
 (`-sdl-zero-copy`), the client never sends `VAIL_CAPS`, and everything goes
 through gfxredir as before.
 
+## HDR
+
+The client tells weaselwayd whether Windows has HDR on for the monitor each
+window is on, so the guest's desktop can offer HDR exactly then (weaselway
+ADR 0042). It sends `HDR_INFO` on `Weaselway::Display` when the channel opens
+and whenever a value changes: the HDR flag, the SDR white level, the peak,
+full-frame and minimum luminance, and the primaries. It reads them from
+`IDXGIOutput6::GetDesc1` on a DXGI factory made for each query (an older
+factory keeps stale values) and from `DisplayConfigGetDeviceInfo`. Windows
+sends no message for a brightness change, so the client queries once a
+second, at once after `WM_DISPLAYCHANGE`, and 300 ms after the last window
+move. A window without the Direct3D 11 presenter reports HDR off.
+
+Each frame comes with a colour tag: the colorspace and transfer curve at the
+end of `VAIL_PRESENT`, or the gfxredir buffer format, where `0x57570001` and
+`0x57570002` are weaselway's 10-bit formats (`R10G10B10A2` with PQ or gamma
+2.2, both BT.2020). The presenter's swap chain is always `R10G10B10A2`, and
+it calls `SetColorSpace1` when the tag changes: PQ BT.2020 for HDR10, gamma
+2.2 BT.2020 for wide colour, gamma 2.2 BT.709 otherwise. While the swap chain
+is PQ, the overlays and the drawn cursor are converted from sRGB to PQ at the
+monitor's SDR white level. The stats show the swap chain's colour space and
+whether DWM composes the frames or scans them out directly.
+
 ## CI
 
 [build.yml](.github/workflows/build.yml) builds both packages on pushes to
