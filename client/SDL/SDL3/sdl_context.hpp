@@ -100,7 +100,8 @@ class SdlContext
 
 	/* Show text in every window, hidden after hideAfterMs if that is not 0 and
 	 * nothing else was shown since. hideNotification() is for the
-	 * SDL_EVENT_USER_HIDE_NOTIFICATION that timer sends. color is the
+	 * SDL_EVENT_USER_HIDE_NOTIFICATION that timer sends; once, it shows the help
+	 * hotkey in place of the first notification it hides. color is the
 	 * background, 0xRRGGBB. */
 	void notify(const std::string& text, Uint32 hideAfterMs,
 	            Uint32 color = SdlWindow::notificationColor);
@@ -414,6 +415,7 @@ class SdlContext
 	Uint32 _notificationSerial = 0;
 	bool _notifying = false;
 	int _uploadPath = -1; /* last one notifyUploadPath() showed */
+	bool _helpHinted = false; /* the help hotkey followed the first notification */
 	std::string _hint;
 	/* After setting notifications: redraw if changed, hide them later. */
 	void notified(bool changed, Uint32 hideAfterMs);
