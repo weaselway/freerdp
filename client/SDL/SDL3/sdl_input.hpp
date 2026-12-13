@@ -58,6 +58,8 @@ class sdlInput
 	[[nodiscard]] bool setGrab(Uint32 windowID, bool enable);
 	/* Says that the grab hotkey captured or released. */
 	void notifyGrab(bool captured);
+	/* Names the help hotkey; empty with hotkeys off. */
+	[[nodiscard]] std::string helpHint() const;
 	/* With relativeMouse(), grabs if a window has the focus and shows the hint
 	 * otherwise. The focus can come before the server says that it takes relative
 	 * motion. SDL thread, once connected. */

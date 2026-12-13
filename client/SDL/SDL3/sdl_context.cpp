@@ -3675,8 +3675,16 @@ void SdlContext::notified(bool changed, Uint32 hideAfterMs)
 
 void SdlContext::hideNotification(Uint32 serial)
 {
-	if (serial == _notificationSerial)
-		notify({}, 0);
+	if (serial != _notificationSerial)
+		return;
+	if (!_helpHinted)
+	{
+		_helpHinted = true;
+		const auto help = getInputChannelContext().helpHint();
+		if (!help.empty())
+			return notify(help, 4000);
+	}
+	notify({}, 0);
 }
 
 void SdlContext::notifyUploadPath(int path)

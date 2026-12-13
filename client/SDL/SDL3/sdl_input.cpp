@@ -904,6 +904,13 @@ std::string sdlInput::notCapturedHint() const
 	return "Mouse not captured. Press " + hotkeyName(_hotkeyGrab) + " to capture.";
 }
 
+std::string sdlInput::helpHint() const
+{
+	if (!_hotkeysEnabled || (_hotkeyHelp == SDL_SCANCODE_UNKNOWN))
+		return {};
+	return "Press " + hotkeyName(_hotkeyHelp) + " to show all hotkeys.";
+}
+
 bool sdlInput::connected()
 {
 	if (!relativeMouse())
