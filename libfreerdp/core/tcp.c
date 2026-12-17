@@ -163,6 +163,8 @@ static int transport_bio_simple_read(BIO* bio, char* buf, int size)
 
 	if (status == 0)
 	{
+		/* The caller logs errno, which is stale here; say what happened. */
+		WLog_WARN(TAG, "recv: the peer closed the connection");
 		BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 		return 0;
 	}
@@ -176,6 +178,7 @@ static int transport_bio_simple_read(BIO* bio, char* buf, int size)
 	}
 	else
 	{
+		WLog_WARN(TAG, "recv failed with socket error %d", error);
 		BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 	}
 
@@ -1631,11 +1634,20 @@ static int freerdp_tcp_layer_read(void* userContext, void* data, int bytes)
 	if (status > 0)
 		return status;
 
+	if (status == 0)
+	{
+		/* The caller logs errno, which is stale here; say what happened. */
+		WLog_WARN(TAG, "recv: the peer closed the connection");
+		return status;
+	}
+
 	const int error = WSAGetLastError();
 
 	if ((error == WSAEWOULDBLOCK) || (error == WSAEINTR) || (error == WSAEINPROGRESS) ||
 	    (error == WSAEALREADY))
 		errno = EAGAIN;
+	else
+		WLog_WARN(TAG, "recv failed with socket error %d", error);
 
 	return status;
 }
