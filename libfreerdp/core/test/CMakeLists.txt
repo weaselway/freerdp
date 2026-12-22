@@ -25,6 +25,7 @@ if(BUILD_TESTING_INTERNAL)
     TestGlyphFragments.c
     TestRdpPacketLengths.c
     TestTransportWriteFail.c
+    TestTransportReadWrite.c
     TestInputWriteFail.c
     TestDvcInput.c
     TestRemoteSettings.c

@@ -486,6 +486,11 @@ typedef struct
 	BOOL replying;
 	size_t replyBytes; /* replies written since the xmit buffer was last empty */
 	RingBuffer xmitBuffer;
+	/* One thread reads while another writes, and both keep their retry state in the flags of
+	 * this BIO and the next one. Held from the call on the next BIO until its flags are
+	 * evaluated, or a write clears the retry flag of a read that only found no data, and the
+	 * reader takes that for a broken connection. */
+	CRITICAL_SECTION lock;
 } WINPR_BIO_BUFFERED_SOCKET;
 
 static int transport_bio_buffered_write(BIO* bio, const char* buf, int num)
@@ -502,6 +507,7 @@ static int transport_bio_buffered_write(BIO* bio, const char* buf, int num)
 	if (num < 0)
 		return num;
 
+	EnterCriticalSection(&ptr->lock);
 	if (ptr->replying && buf && (num > 0))
 		ptr->replyBytes += (size_t)num;
 
@@ -514,7 +520,8 @@ static int transport_bio_buffered_write(BIO* bio, const char* buf, int num)
 	if (buf && (num > 0) && !ringbuffer_write(&ptr->xmitBuffer, (const BYTE*)buf, (size_t)num))
 	{
 		WLog_ERR(TAG, "an error occurred when writing (num: %d)", num);
-		return -1;
+		ret = -1;
+		goto out;
 	}
 
 	nchunks = ringbuffer_peek(&ptr->xmitBuffer, chunks, ringbuffer_used(&ptr->xmitBuffer));
@@ -568,6 +575,7 @@ static int transport_bio_buffered_write(BIO* bio, const char* buf, int num)
 
 out:
 	ringbuffer_commit_read_bytes(&ptr->xmitBuffer, committedBytes);
+	LeaveCriticalSection(&ptr->lock);
 	return ret;
 }
 
@@ -576,6 +584,7 @@ static int transport_bio_buffered_read(BIO* bio, char* buf, int size)
 	int status = 0;
 	WINPR_BIO_BUFFERED_SOCKET* ptr = (WINPR_BIO_BUFFERED_SOCKET*)BIO_get_data(bio);
 	BIO* next_bio = BIO_next(bio);
+	EnterCriticalSection(&ptr->lock);
 	ptr->readBlocked = FALSE;
 	BIO_clear_flags(bio, BIO_FLAGS_READ);
 	ERR_clear_error();
@@ -600,6 +609,7 @@ static int transport_bio_buffered_read(BIO* bio, char* buf, int size)
 	}
 
 out:
+	LeaveCriticalSection(&ptr->lock);
 	return status;
 }
 
@@ -674,6 +684,9 @@ static int transport_bio_buffered_new(BIO* bio)
 	if (!ringbuffer_init(&ptr->xmitBuffer, 0x10000))
 		return -1;
 
+	if (!InitializeCriticalSectionAndSpinCount(&ptr->lock, 4000))
+		return -1;
+
 	return 1;
 }
 
@@ -688,6 +701,7 @@ static int transport_bio_buffered_free(BIO* bio)
 		return 0;
 
 	ringbuffer_destroy(&ptr->xmitBuffer);
+	DeleteCriticalSection(&ptr->lock);
 	free(ptr);
 	return 1;
 }
