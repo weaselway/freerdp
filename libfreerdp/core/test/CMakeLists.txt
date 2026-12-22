@@ -21,6 +21,7 @@ if(BUILD_TESTING_INTERNAL)
     TestUpdateBitmap.c
     TestRdpPacketLengths.c
     TestTransportWriteFail.c
+    TestTransportReadWrite.c
     TestInputWriteFail.c
     TestRemoteSettings.c
   )
