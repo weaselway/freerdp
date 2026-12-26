@@ -39,6 +39,8 @@
 #include "dialogs/sdl_dialogs.hpp"
 #include "sdl_render_service.hpp"
 
+#include <winpr/sysinfo.h>
+
 #include <freerdp/client/aad_helper.h>
 #include <freerdp/client/geometry.h>
 #include <freerdp/gdi/gdi.h>
