@@ -1357,7 +1357,9 @@ SdlWindow* SdlContext::overlayWindow()
 	/* RemoteApp windows are the server's, so v1 has no overlay there */
 	if (_rail.enabled() || _windows.empty())
 		return nullptr;
-	return &_windows.begin()->second;
+	/* The presenter does not draw the overlay, and presents on the render thread. */
+	auto& window = _windows.begin()->second;
+	return window.hasPresenter() ? nullptr : &window;
 }
 
 bool SdlContext::toggleOverlay()
